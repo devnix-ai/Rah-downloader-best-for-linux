@@ -14,9 +14,11 @@ import os
 import platform
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -29,7 +31,7 @@ from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 CHUNK = 64 * 1024
 MIN_SEGMENT = 2 * 1024 * 1024
 BODY_LIMIT = 4 * 1024 * 1024
@@ -106,6 +108,42 @@ def clean_cookies(values) -> list:
         if record["domain"] and record["name"] and "\t" not in "".join(map(str, record.values())):
             result.append(record)
     return result
+
+
+CLOSE_MODES = {"minimize", "tray", "quit"}
+
+
+def autostart_file() -> Path:
+    config = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(config) / "autostart" / "rah-download-manager.desktop"
+
+
+def autostart_enabled() -> bool:
+    try:
+        text = autostart_file().read_text(encoding="utf-8")
+    except OSError:
+        return False
+    # Startup Applications in Cinnamon, GNOME and MATE switch an entry off with these keys.
+    return not re.search(r"^(Hidden=true|X-GNOME-Autostart-enabled=false)\s*$", text, re.M | re.I)
+
+
+def set_autostart(enabled: bool) -> None:
+    """Start Rah, minimized, when the user logs in (the freedesktop autostart folder)."""
+    path = autostart_file()
+    if not enabled:
+        path.unlink(missing_ok=True)
+        return
+    launcher = shutil.which("rah-download-manager")
+    command = [launcher] if launcher else [sys.executable, str(Path(__file__).resolve())]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    scratch = path.with_suffix(".tmp")
+    scratch.write_text("\n".join([
+        "[Desktop Entry]", "Type=Application", "Name=Rah Download Manager",
+        "Comment=Start Rah minimized so scheduled downloads run",
+        "Exec=" + " ".join(shlex.quote(part) for part in command) + " --desktop --hidden",
+        "Icon=rah-download-manager", "Terminal=false", "X-GNOME-Autostart-enabled=true", "",
+    ]), encoding="utf-8")
+    scratch.replace(path)
 
 
 def find_tool(profile: Path, name: str):
@@ -311,6 +349,7 @@ class Manager:
         self.jobs = self.state["jobs"]
         self.settings = self.state["settings"]
         self.settings.setdefault("clipboard", True)
+        self.settings.setdefault("on_close", "minimize")
         self.tool_info = {"ytdlp": "", "deno": "", "ffmpeg": bool(shutil.which("ffmpeg")), "installing": False, "error": ""}
         self.active = {}
         self.lock = threading.RLock()
@@ -338,7 +377,7 @@ class Manager:
             ]
             return {
                 "jobs": jobs, "settings": dict(self.settings), "destination": str(self.destination),
-                "tools": dict(self.tool_info), "version": VERSION,
+                "tools": dict(self.tool_info), "version": VERSION, "autostart": autostart_enabled(),
             }
 
     def configure(self, values):
@@ -350,10 +389,14 @@ class Manager:
         if 0 < values["rate"] < 16:
             raise Invalid("Use at least 16 KiB/s or 0 for unlimited.")
         clipboard = values.get("clipboard", self.settings["clipboard"])
-        if not isinstance(clipboard, bool):
+        on_close = values.get("on_close", self.settings["on_close"])
+        autostart = values.get("autostart")
+        if not isinstance(clipboard, bool) or on_close not in CLOSE_MODES or autostart not in (None, True, False):
             raise Invalid("Check the download settings.")
+        if autostart is not None:
+            set_autostart(autostart)
         with self.lock:
-            self.settings["clipboard"] = clipboard
+            self.settings.update(clipboard=clipboard, on_close=on_close)
             self.settings.update({key: values[key] for key in rules})
             self.limiter.set_rate(self.settings["rate"] * 1024)
             self.save()
@@ -1115,6 +1158,7 @@ def main():
     modes.add_argument("--desktop", action="store_true", help="Open Rah in its own window")
     modes.add_argument("--browser", action="store_true", help="Open Rah in the default browser")
     modes.add_argument("--no-browser", action="store_true", help="Print the local address without opening a window")
+    parser.add_argument("--hidden", action="store_true", help="With --desktop: start minimized (used at login)")
     args = parser.parse_args()
     if args.port is not None and not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
@@ -1132,7 +1176,7 @@ def main():
             except (ImportError, ValueError):
                 parser.exit(1, "Rah: Desktop mode requires python3-gi, gir1.2-gtk-3.0 and gir1.2-webkit2-4.1.\n")
             profile_key = None if profile == default_profile.expanduser().resolve() else profile
-            return run_desktop(session, profile_key)
+            return run_desktop(session, profile_key, start_hidden=args.hidden)
 
         with session as (_, server, address):
             print(f"Rah is running at {address}  —  Ctrl+C to stop", flush=True)

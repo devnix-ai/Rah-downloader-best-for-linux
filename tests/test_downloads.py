@@ -328,6 +328,31 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(jobs["master.mp4"]["kind"], "media")
         self.assertNotIn("kind", jobs["movie.mp4"])
 
+    def test_close_behaviour_and_start_at_login(self):
+        config = self.root / "config"
+        previous = os.environ.get("XDG_CONFIG_HOME")
+        os.environ["XDG_CONFIG_HOME"] = str(config)
+        try:
+            base = {"parallel": 2, "connections": 4, "rate": 0}
+            self.assertEqual(self.manager.snapshot()["settings"]["on_close"], "minimize")
+            self.manager.configure({**base, "on_close": "tray", "autostart": True})
+            snapshot = self.manager.snapshot()
+            self.assertEqual((snapshot["settings"]["on_close"], snapshot["autostart"]), ("tray", True))
+            entry = (config / "autostart" / "rah-download-manager.desktop").read_text()
+            self.assertIn("--desktop --hidden", entry)
+            # Turning it off in the desktop's Startup Applications counts as off.
+            (config / "autostart" / "rah-download-manager.desktop").write_text(entry.replace("enabled=true", "enabled=false"))
+            self.assertFalse(self.manager.snapshot()["autostart"])
+            self.manager.configure({**base, "autostart": False})
+            self.assertFalse((config / "autostart" / "rah-download-manager.desktop").exists())
+            with self.assertRaises(ValueError):
+                self.manager.configure({**base, "on_close": "explode"})
+        finally:
+            if previous is None:
+                os.environ.pop("XDG_CONFIG_HOME", None)
+            else:
+                os.environ["XDG_CONFIG_HOME"] = previous
+
 
 if __name__ == "__main__":
     unittest.main()

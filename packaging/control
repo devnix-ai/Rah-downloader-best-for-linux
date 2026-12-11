@@ -1,11 +1,11 @@
 Package: rah-download-manager
-Version: 0.4.1-1
+Version: 0.4.2-1
 Section: net
 Priority: optional
 Architecture: all
 Maintainer: Rah Download Manager Contributors <rah-maintainers@example.invalid>
 Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, gir1.2-webkit2-4.1, xdg-utils
-Recommends: ffmpeg, hicolor-icon-theme, desktop-file-utils
+Recommends: ffmpeg, gir1.2-xapp-1.0 | gir1.2-ayatanaappindicator3-0.1, hicolor-icon-theme, desktop-file-utils
 Suggests: yt-dlp
 Description: download manager for Linux with browser integration
  Queue and schedule HTTP(S) downloads from a GTK desktop window.
