@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="rah-token" content="{{LOCAL_TOKEN}}">
+  <title>Rah Download Manager</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="mark" aria-hidden="true">↓</span><div>Rah <span class="brand-secondary">Download Manager</span></div></div>
+    <div class="top-actions"><button id="settings-button">Settings</button><button class="primary" id="add-button">＋ Add links</button></div>
+  </header>
+  <main>
+    <aside aria-label="Download filters">
+      <h2>Library</h2>
+      <nav id="status-filters" aria-label="By status">
+        <button data-filter="all" aria-pressed="true">All downloads <span id="filter-all"></span></button>
+        <button data-filter="downloading" aria-pressed="false">Downloading <span id="filter-downloading"></span></button>
+        <button data-filter="queued" aria-pressed="false">Queued <span id="filter-queued"></span></button>
+        <button data-filter="paused" aria-pressed="false">Paused <span id="filter-paused"></span></button>
+        <button data-filter="complete" aria-pressed="false">Completed <span id="filter-complete"></span></button>
+        <button data-filter="failed" aria-pressed="false">Failed <span id="filter-failed"></span></button>
+      </nav>
+      <label class="category">Category<select id="category"><option value="">All categories</option><option>Video</option><option>Audio</option><option>Documents</option><option>Archives</option><option>Images</option><option>Software</option><option>Other</option></select></label>
+    </aside>
+    <section class="content" aria-labelledby="heading">
+      <div class="section-top">
+        <div><h1 id="heading">Downloads</h1><p id="summary">Connecting to Rah…</p></div>
+        <label class="search"><span class="sr-only">Search downloads</span><input id="search" type="search" placeholder="Search downloads"></label>
+      </div>
+      <div class="toolbar" aria-label="Download actions">
+        <button id="start" disabled>Start / Resume</button><button id="pause" disabled>Pause</button>
+        <button id="refresh" disabled>Replace link</button><button id="remove" disabled>Remove</button>
+      </div>
+      <p class="notice" id="notice" role="status" hidden></p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="select"><input type="checkbox" id="select-all" aria-label="Select visible downloads"></th><th scope="col">File</th><th scope="col">Status</th><th scope="col">Progress</th><th scope="col">Speed</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div class="empty" id="empty" hidden><span aria-hidden="true">↓</span><strong id="empty-title">No downloads yet</strong><p id="empty-text">Add a link or paste a list of links to start.</p></div>
+      </div>
+      <footer id="destination"></footer>
+    </section>
+  </main>
+  <dialog id="add-dialog">
+    <form id="add-form">
+      <h2>Add links</h2>
+      <label>HTTP or HTTPS URLs <textarea id="urls" rows="6" required autofocus placeholder="Paste one link per line"></textarea></label>
+      <label>Start at <input type="datetime-local" id="scheduled"></label>
+      <label>SHA-256 <input id="checksum" placeholder="Optional, for one file" maxlength="64"></label>
+      <label class="check"><input type="checkbox" id="paused"> Add without starting</label>
+      <p class="notice" role="status" hidden></p>
+      <div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary">Add downloads</button></div>
+    </form>
+  </dialog>
+  <dialog id="settings-dialog">
+    <form id="settings-form">
+      <h2>Download settings</h2>
+      <label>Concurrent downloads <input id="parallel" type="number" min="1" max="8" required></label>
+      <label>Connections per file <input id="connections" type="number" min="1" max="8" required></label>
+      <label>Combined speed limit (KiB/s) <input id="rate" type="number" min="0" max="1048576" required></label>
+      <p class="support">Use 0 for unlimited, or 16 and above for a speed limit.</p>
+      <p class="notice" role="status" hidden></p>
+      <div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary">Save settings</button></div>
+    </form>
+  </dialog>
+  <dialog id="refresh-dialog">
+    <form id="refresh-form">
+      <h2>Replace download link</h2>
+      <label>New URL for the same file <input id="replacement" type="url" required autofocus></label>
+      <p class="notice" role="status" hidden></p>
+      <div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary">Replace link</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

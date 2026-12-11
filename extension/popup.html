@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rah Video Links</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="media.js" defer></script>
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Video links</h1>
+    <p id="status" role="status">Scanning this tab…</p>
+    <div class="actions">
+      <button id="scan">Rescan page</button>
+      <button id="watch">Watch requests</button>
+      <button id="copy" disabled>Copy all</button>
+    </div>
+    <p class="help">Watch requests detects links as the player makes requests on this tab for up to 10 minutes.</p>
+    <ul id="results"></ul>
+  </main>
+</body>
+</html>
