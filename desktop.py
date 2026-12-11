@@ -1,0 +1,126 @@
+"""GTK window for the local Rah interface."""
+
+import contextlib
+import hashlib
+import os
+import signal
+import threading
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("WebKit2", "4.1")
+from gi.repository import Gio, GLib, Gtk, WebKit2
+
+
+APP_ID = "org.rahdownloadmanager.Rah"
+APP_NAME = "Rah Download Manager"
+APP_ICON = "folder-download"
+
+
+def show_error(message, detail, parent=None):
+    dialog = Gtk.MessageDialog(
+        transient_for=parent, modal=True, message_type=Gtk.MessageType.ERROR,
+        buttons=Gtk.ButtonsType.CLOSE, text=message,
+    )
+    dialog.set_icon_name(APP_ICON)
+    dialog.format_secondary_text(detail)
+    dialog.run()
+    dialog.destroy()
+
+
+def keep_navigation_local(_view, decision, kind, address):
+    if kind == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
+        request = decision.get_navigation_action().get_request()
+        if request.get_uri() == address:
+            return False
+    elif kind != WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION:
+        return False
+    decision.ignore()
+    return True
+
+
+def confirm_close(window, _event, manager):
+    pending = {"queued", "downloading", "pausing"}
+    if not any(job["status"] in pending for job in manager.snapshot()["jobs"]):
+        return False
+
+    dialog = Gtk.MessageDialog(
+        transient_for=window, modal=True, message_type=Gtk.MessageType.QUESTION,
+        buttons=Gtk.ButtonsType.NONE, text="Quit Rah Download Manager?",
+    )
+    dialog.format_secondary_text(
+        "Active and scheduled downloads will wait until you reopen Rah. "
+        "Minimize the window to keep downloading."
+    )
+    dialog.add_button("Keep Rah open", Gtk.ResponseType.CANCEL)
+    dialog.add_button("Quit Rah", Gtk.ResponseType.ACCEPT)
+    dialog.set_default_response(Gtk.ResponseType.CANCEL)
+    response = dialog.run()
+    dialog.destroy()
+    return response != Gtk.ResponseType.ACCEPT
+
+
+def run_desktop(session, profile_key):
+    GLib.set_prgname("rah-download-manager")
+    GLib.set_application_name(APP_NAME)
+    if not Gtk.init_check()[0]:
+        raise OSError("Could not open a graphical display. Use --no-browser to run from a terminal.")
+
+    app_id = APP_ID
+    if profile_key is not None:
+        profile_id = hashlib.sha256(os.fsencode(profile_key)).hexdigest()[:24]
+        app_id = f"{APP_ID}.p{profile_id}"
+    app = Gtk.Application(application_id=app_id)
+    failed = False
+
+    with contextlib.ExitStack() as resources:
+        def activate(application):
+            nonlocal failed
+            window = application.get_active_window()
+            if window is not None:
+                window.present()
+                return
+
+            try:
+                manager, server, address = resources.enter_context(session)
+                threading.Thread(target=server.serve_forever, name="rah-ui", daemon=True).start()
+                resources.callback(server.shutdown)
+            except (OSError, ValueError) as error:
+                failed = True
+                show_error("Rah could not start", str(error))
+                application.quit()
+                return
+
+            window = Gtk.ApplicationWindow(application=application, title=APP_NAME)
+            window.set_default_size(1100, 700)
+            window.set_icon_name(APP_ICON)
+            window.connect("delete-event", confirm_close, manager)
+
+            view = WebKit2.WebView.new_with_context(WebKit2.WebContext.new_ephemeral())
+            view.connect("decide-policy", keep_navigation_local, address)
+            window.add(view)
+            window.show_all()
+            view.load_uri(address)
+
+        def quit_from_signal():
+            app.quit()
+            return GLib.SOURCE_CONTINUE
+
+        def request_quit(*_):
+            window = app.get_active_window()
+            if window is not None:
+                window.close()
+
+        quit_action = Gio.SimpleAction.new("quit", None)
+        quit_action.connect("activate", request_quit)
+        app.add_action(quit_action)
+        app.set_accels_for_action("app.quit", ["<Primary>q"])
+        app.connect("activate", activate)
+
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            source = GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signum, quit_from_signal)
+            resources.callback(GLib.source_remove, source)
+
+        result = app.run([])
+    return 1 if failed else result

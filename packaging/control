@@ -1,0 +1,13 @@
+Package: rah-download-manager
+Version: 0.2.0-1
+Section: net
+Priority: optional
+Architecture: all
+Maintainer: Rah Download Manager Contributors <rah-maintainers@example.invalid>
+Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, gir1.2-webkit2-4.1, xdg-utils
+Description: desktop download manager for Linux
+ Queue and schedule HTTP(S) downloads from a GTK desktop window.
+ Rah supports pause and resume, segmented transfers on compatible
+ servers, speed limits, and optional SHA-256 verification.
+ The package includes an optional Chromium extension that discovers
+ direct video links and HLS or DASH playlist addresses.

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 """Rah Download Manager — local HTTP(S) downloads on Linux."""
 from __future__ import annotations
 
@@ -623,19 +623,46 @@ def make_handler(manager, token):
     return Handler
 
 
+@contextlib.contextmanager
+def local_session(profile, destination, port):
+    with contextlib.closing(Manager(profile, destination)) as manager:
+        handler = make_handler(manager, secrets.token_urlsafe(32))
+        with ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
+            server.daemon_threads = False  # Finish pending requests before closing the manager.
+            address = f"http://127.0.0.1:{server.server_port}/"
+            yield manager, server, address
+
+
 def main():
+    default_profile = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "rah"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, default=Path.home() / "Downloads" / "Rah")
-    parser.add_argument("--profile", type=Path, default=Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "rah")
-    parser.add_argument("--port", type=int, default=0, help="Local port (0 selects a free port)")
-    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--profile", type=Path, default=default_profile)
+    parser.add_argument("--port", type=int, help="Local port (omit or use 0 for a free port)")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--desktop", action="store_true", help="Open Rah in its own window")
+    modes.add_argument("--browser", action="store_true", help="Open Rah in the default browser")
+    modes.add_argument("--no-browser", action="store_true", help="Print the local address without opening a window")
     args = parser.parse_args()
-    manager = None
+    if args.port is not None and not 0 <= args.port <= 65535:
+        parser.error("--port must be between 0 and 65535")
+
+    profile = args.profile.expanduser().resolve()
+    session = local_session(profile, args.directory.expanduser().resolve(), args.port or 0)
+    desktop_mode = args.desktop or (
+        not (args.browser or args.no_browser or args.port is not None)
+        and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    )
     try:
-        manager = Manager(args.profile.expanduser().resolve(), args.directory.expanduser().resolve())
-        handler = make_handler(manager, secrets.token_urlsafe(32))
-        with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
-            address = f"http://127.0.0.1:{server.server_port}/"
+        if desktop_mode:
+            try:
+                from desktop import run_desktop
+            except (ImportError, ValueError):
+                parser.exit(1, "Rah: Desktop mode requires python3-gi, gir1.2-gtk-3.0 and gir1.2-webkit2-4.1.\n")
+            profile_key = None if profile == default_profile.expanduser().resolve() else profile
+            return run_desktop(session, profile_key)
+
+        with session as (_, server, address):
             print(f"Rah is running at {address}  —  Ctrl+C to stop", flush=True)
             if not args.no_browser:
                 threading.Thread(target=lambda: webbrowser.open(address), daemon=True).start()
@@ -644,10 +671,7 @@ def main():
                 server.serve_forever()
     except (Invalid, OSError, ValueError) as error:
         parser.exit(1, f"Rah: {error}\n")
-    finally:
-        if manager is not None:
-            manager.close()
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

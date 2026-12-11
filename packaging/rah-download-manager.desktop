@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Rah Download Manager
+Name[fa]=مدیریت دانلود راه
+Comment=Queue and manage downloads
+Comment[fa]=صف‌بندی و مدیریت دانلودها
+Exec=rah-download-manager --desktop
+TryExec=rah-download-manager
+Icon=folder-download
+Terminal=false
+StartupNotify=true
+StartupWMClass=rah-download-manager
+Categories=Network;FileTransfer;
+Keywords=Download;Queue;Video;

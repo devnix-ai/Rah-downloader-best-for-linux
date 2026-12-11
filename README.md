@@ -1,18 +1,22 @@
 # Rah Download Manager
 
-Rah is a free download manager for Linux. It runs locally and opens its interface in your browser. The core uses Python's standard library. Chrome and Chromium users can load the companion extension to discover video links on pages they choose.
+Rah is a free download manager for Linux with a standalone desktop window. The download engine uses Python's standard library. Chrome and Chromium users can load the companion extension to discover video links on pages they choose.
 
-## Run on Linux Mint
+## Install on Linux Mint
 
-You need Python 3.10 or later. Extract the project and run this command from the folder containing `rah.py`.
+Download `rah-download-manager_0.2.0-1_all.deb` from the project's **Releases** page. Open it with the package installer, or run this command from the folder containing the package.
 
 ```bash
-python3 rah.py
+sudo apt install ./rah-download-manager_0.2.0-1_all.deb
 ```
 
-By default Rah saves files to `~/Downloads/Rah` and stores its queue under `${XDG_STATE_HOME:-~/.local/state}/rah`. Keep the terminal process running while transfers are active. Closing the browser tab leaves the process running. Use **Ctrl+C** in the terminal to stop Rah. If the browser does not open, use the local address printed in the terminal.
+Open **Rah Download Manager** from the applications menu or run `rah-download-manager` on your desktop. Minimize the window to keep downloads running. If you quit, the app saves the queue and picks it up when you reopen Rah. Scheduled jobs run while the app is open. If an earlier version is still running, close it before opening the desktop app.
 
-Choose a different destination or run without opening a browser:
+Rah saves files to `~/Downloads/Rah` and stores its queue and settings under `${XDG_STATE_HOME:-~/.local/state}/rah` by default. Upgrades use the existing queue and settings.
+
+## Run from source or in a browser
+
+For the desktop window, install `python3-gi`, `gir1.2-gtk-3.0`, and `gir1.2-webkit2-4.1` and run `/usr/bin/python3 rah.py --desktop` from the project folder. Use `--browser` to open the interface in your default browser. Use `--no-browser` to print the local URL and open it manually. In browser mode, keep the terminal process running while transfers are active and press **Ctrl+C** to stop Rah. To choose another destination, supply `--directory`.
 
 ```bash
 python3 rah.py --directory "$HOME/Downloads/Cartoons" --no-browser
@@ -28,7 +32,7 @@ python3 rah.py --directory "$HOME/Downloads/Cartoons" --no-browser
 
 ## Find video links in Chrome or Chromium
 
-1. Visit `chrome://extensions` in your normal browser. Enable **Developer mode**, choose **Load unpacked**, and select this project's `extension` folder.
+1. Visit `chrome://extensions` in your normal browser. Enable **Developer mode**, choose **Load unpacked**, and select `/usr/share/rah-download-manager/extension` for the installed package or this project's `extension` folder when running from source.
 2. Open the page with a video you can download and click **Rah Video Links** in the toolbar. Play the video and use **Rescan page** if needed.
 3. For links that appear only in network requests, click **Watch requests**, allow Chrome's optional host access, and start or reload the player. Reopen the popup to see direct video URLs and identified HLS or DASH manifests. Network collection is scoped to the chosen tab for up to 10 minutes and keeps its results in browser session storage. Only the URL and the type are collected. A full page navigation or closing the tab can clear the results.
 4. Copy a direct video link and paste it into Rah. The extension discovers and copies HLS (`.m3u8`) and DASH (`.mpd`) manifest URLs. This release's download engine saves HTTP files and does not assemble manifest streams into a playable video.
@@ -37,11 +41,11 @@ Download material you have permission to save. The extension does not obtain cre
 
 ## Release scope
 
-Rah 0.1 supports batch links, persistent HTTP(S) downloads, schedules, configurable parallelism, limiting, categorized views, link replacement and video link discovery. Browser download handoff, Firefox packaging, HLS/DASH conversion, torrents, a recursive site grabber, and a native desktop installer are future work. There is no hosted server. The local UI binds to loopback and checks the origin and a per-launch token before it accepts changes.
+Rah 0.2 supports batch links, persistent HTTP(S) downloads, schedules, configurable parallelism, limiting, categorized views, link replacement and video link discovery. The desktop window uses GTK and an embedded WebKit view. The local UI binds to loopback and checks the origin and a per-launch token before it accepts changes.
 
-## Checks
+## Build and test
 
-From the repository root:
+From the repository root, run the download engine and extension checks.
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -50,20 +54,20 @@ node tests/test_media.js
 
 The Python checks use a local HTTP server to exercise byte ranges, restarting a download with matching partial data, batch downloads, scheduling, checksum failure, and local API request validation. Node.js is needed only for the extension's classifier test.
 
-## Publish this project on GitHub
-
-Create an empty public repository named `rah-download-manager` in your account, then run these commands from the extracted project. Replace `YOUR-GITHUB-USERNAME` with your own username.
+Install `dpkg-deb` to build the Debian package from the repository root.
 
 ```bash
-git init -b main
-git add .
-git commit -m "Release Rah Download Manager 0.1.0"
-git remote add origin https://github.com/YOUR-GITHUB-USERNAME/rah-download-manager.git
-git push -u origin main
+sh packaging/build-deb.sh
 ```
+
+The build writes `rah-download-manager_0.2.0-1_all.deb` to the project folder. Pass an output directory to write it elsewhere.
+
+## GitHub releases
+
+Publish the source files in the repository. Create a GitHub Release tagged `v0.2.0` from the corresponding commit, use the [changelog](CHANGELOG.md) for the release notes, and attach `rah-download-manager_0.2.0-1_all.deb` as a release asset.
 
 Rah is available under the [MIT License](LICENSE).
 
 ## راهنمای سریع فارسی
 
-داخل پوشهٔ پروژه دستور `python3 rah.py` را اجرا کن. پنل در مرورگر خودت باز می‌شود و فایل‌ها در `Downloads/Rah` ذخیره می‌شوند. در **Add links** هر لینک را در یک خط بگذار. برای تشخیص لینک ویدیو، پوشهٔ `extension` را از **Load unpacked** در `chrome://extensions` اضافه کن. برای انتشار عمومی هم دستورهای بخش **Publish this project on GitHub** را از پوشهٔ پروژه اجرا کن.
+بعد از نصب بستهٔ `.deb`، **مدیریت دانلود راه** را از منوی برنامه‌ها باز کن. در **Add links** هر لینک را در یک خط وارد کن. فایل‌ها در `~/Downloads/Rah` ذخیره می‌شوند. برای ادامهٔ دانلود در حین کار با برنامه‌های دیگر، پنجرهٔ راه را کوچک کن. برای تشخیص لینک ویدیو، پوشهٔ `/usr/share/rah-download-manager/extension` را از **Load unpacked** در `chrome://extensions` اضافه کن.

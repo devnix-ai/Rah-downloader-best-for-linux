@@ -1,0 +1,17 @@
+Rah Download Manager for Debian-based distributions
+
+Open Rah Download Manager from your applications menu. The package also
+provides the rah-download-manager command. On a graphical desktop it opens
+Rah in a dedicated window. Use --browser for the default browser or
+--no-browser to print the local URL and open it manually.
+
+Minimize the window to keep transfers and scheduled downloads running.
+Quitting Rah saves the queue. Existing downloads and settings are used
+when upgrading from an earlier version.
+
+Rah stores its queue and settings under XDG_STATE_HOME/rah
+(default: ~/.local/state/rah). Its default destination is ~/Downloads/Rah.
+
+To load the optional Chromium extension, open chrome://extensions,
+turn on Developer mode, select Load unpacked, and choose
+/usr/share/rah-download-manager/extension.
