@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    /usr/lib/rah-download-manager/firefox_policy.py remove || true
+fi
+
+exit 0

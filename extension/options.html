@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Rah settings</title>
+  <link rel="stylesheet" href="ui.css">
+  <style>
+    main { max-width: 40rem; }
+    label { display: grid; gap: .3rem; margin: 1rem 0; color: var(--muted); font-size: .88rem; }
+    label.check { display: flex; gap: .5rem; align-items: center; color: var(--text); font-size: .95rem; }
+    textarea { width: 100%; min-height: 5.5rem; resize: vertical; }
+    small { color: var(--muted); }
+  </style>
+  <script src="common.js" defer></script>
+  <script src="options.js" defer></script>
+</head>
+<body>
+  <header class="bar"><img src="icons/icon-48.png" alt=""><h1>Rah settings<small>Browser integration</small></h1></header>
+  <main>
+    <form id="form">
+      <label class="check"><input type="checkbox" id="capture"> Take over browser downloads and send them to Rah</label>
+      <label class="check"><input type="checkbox" id="overlay"> Show the “Download this video” button on videos</label>
+      <label>File types Rah takes over <textarea id="types" spellcheck="false"></textarea><small>Separate extensions with spaces, for example: zip mp4 pdf</small></label>
+      <label>Skip files smaller than (KB) <input type="number" id="minSize" min="0" step="1"><small>0 takes over every matching file. Only applies when the size is known.</small></label>
+      <label>Never take over downloads from these sites <textarea id="exclude" spellcheck="false" placeholder="example.com"></textarea><small>One site per line. Subdomains are included.</small></label>
+      <p class="notice" id="notice" role="status" hidden></p>
+      <div class="actions"><button type="button" id="reset">Restore defaults</button><button class="primary">Save</button></div>
+    </form>
+  </main>
+</body>
+</html>

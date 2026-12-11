@@ -9,7 +9,8 @@ const states = {
   complete: "Completed", failed: "Failed",
 };
 let activeFilter = "all";
-let state = {jobs: [], settings: {}, destination: ""};
+let state = {jobs: [], settings: {}, destination: "", tools: {}};
+let probed = null;
 let visible = [];
 let pollBusy = false;
 let refreshingId;
@@ -69,11 +70,12 @@ function renderRow(node, job) {
   node.name.textContent = job.name;
   node.name.title = job.path || job.name;
   const future = job.status === "queued" && job.scheduled > Date.now() / 1000;
+  const kind = job.kind === "media" && job.quality ? `${job.category} ${job.quality}` : job.category;
   node.detail.textContent = job.error || (future
     ? `Starts ${new Date(job.scheduled * 1000).toLocaleString()}`
-    : `${job.category} · ${job.host}`);
+    : `${kind} · ${job.host}`);
   node.detail.title = node.detail.textContent;
-  node.status.textContent = future ? "Scheduled" : states[job.status];
+  node.status.textContent = future ? "Scheduled" : (job.note && job.status === "downloading" ? `${job.note}…` : states[job.status]);
   node.status.dataset.state = job.status;
   node.bar.max = job.total || 1;
   node.bar.setAttribute("aria-label", `Progress for ${job.name}`);
@@ -132,8 +134,98 @@ function render() {
   const speed = state.jobs.reduce((sum, job) => sum + job.speed, 0);
   byId("summary").textContent = `${counts.downloading || 0} active · ${counts.queued || 0} queued · ${humanSize(speed)}/s`;
   byId("destination").textContent = `Saving to ${state.destination}`;
+  renderTools();
   updateControls();
 }
+
+function renderTools() {
+  const tools = state.tools || {};
+  const ytdlp = byId("tool-ytdlp");
+  ytdlp.textContent = tools.installing ? "Installing…" : tools.ytdlp ? `Version ${tools.ytdlp}` : "Not installed";
+  ytdlp.dataset.ok = String(Boolean(tools.ytdlp));
+  byId("install-ytdlp").textContent = tools.ytdlp && tools.deno ? "Update" : "Install";
+  byId("install-ytdlp").disabled = Boolean(tools.installing);
+  const deno = byId("tool-deno");
+  deno.textContent = tools.installing ? "Installing…" : tools.deno ? `Version ${tools.deno}` : "Not installed — needed for YouTube";
+  deno.dataset.ok = String(Boolean(tools.deno));
+  const ffmpeg = byId("tool-ffmpeg");
+  ffmpeg.textContent = tools.ffmpeg ? "Installed" : "Missing — run: sudo apt install ffmpeg";
+  ffmpeg.dataset.ok = String(Boolean(tools.ffmpeg));
+  show(tools.error || "", byId("tool-error"));
+}
+
+function durationText(seconds) {
+  if (!seconds) return "";
+  const parts = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+  return (parts[0] ? parts : parts.slice(1)).map((value, index) => index ? String(value).padStart(2, "0") : value).join(":");
+}
+
+function resetVideo(url = "") {
+  probed = null;
+  byId("video-form").reset();
+  byId("video-url").value = url;
+  byId("video-result").hidden = true;
+  byId("video-submit").disabled = true;
+  byId("video-options").querySelectorAll(".option").forEach(node => node.remove());
+}
+
+async function findQualities() {
+  const dialog = byId("video-dialog");
+  const notice = dialog.querySelector(".notice");
+  const url = byId("video-url").value.trim();
+  if (!byId("video-url").reportValidity()) return;
+  byId("video-find").disabled = true;
+  byId("video-submit").disabled = true;
+  byId("video-result").hidden = true;
+  show("Reading the page and its qualities…", notice);
+  try {
+    const {media} = await request("/api/media/probe", {url});
+    probed = media;
+    show("", notice);
+    byId("video-title").textContent = media.title;
+    byId("video-meta").textContent = [media.site, durationText(media.duration)].filter(Boolean).join(" · ");
+    byId("video-thumb").hidden = !media.thumbnail;
+    if (media.thumbnail) byId("video-thumb").src = media.thumbnail;
+    const box = byId("video-options");
+    box.querySelectorAll(".option").forEach(node => node.remove());
+    media.options.forEach((option, index) => {
+      const label = document.createElement("label");
+      label.className = "option";
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "quality";
+      radio.value = String(index);
+      radio.checked = index === 0;
+      const text = document.createElement("span");
+      text.textContent = `${option.label} · ${option.detail}`;
+      const size = document.createElement("small");
+      size.textContent = option.size ? `≈ ${humanSize(option.size)}` : "";
+      label.append(radio, text, size);
+      box.append(label);
+    });
+    byId("video-result").hidden = false;
+    byId("video-submit").disabled = false;
+  } catch (error) {
+    show(error.message, notice);
+  } finally {
+    byId("video-find").disabled = false;
+  }
+}
+
+window.rahOffer = url => {
+  const dialog = byId("add-dialog");
+  const field = byId("urls");
+  if (dialog.open) {
+    if (!field.value.split("\n").map(line => line.trim()).includes(url)) {
+      field.value = `${field.value.trim()}\n${url}`.trim();
+    }
+  } else {
+    byId("add-form").reset();
+    field.value = url;
+    openDialog("add-dialog");
+  }
+  show("Rah found a download link on your clipboard.", byId("add-hint"));
+};
 
 async function reload() {
   if (pollBusy) return;
@@ -176,10 +268,51 @@ async function submit(event, path, payload, afterSuccess = () => {}) {
   }
 }
 
-byId("add-button").addEventListener("click", () => openDialog("add-dialog"));
+byId("add-button").addEventListener("click", () => {
+  show("", byId("add-hint"));
+  openDialog("add-dialog");
+});
+byId("video-button").addEventListener("click", () => {
+  resetVideo();
+  openDialog("video-dialog");
+});
+byId("video-find").addEventListener("click", findQualities);
+byId("video-url").addEventListener("keydown", event => {
+  if (event.key === "Enter" && !probed) {
+    event.preventDefault();
+    findQualities();
+  }
+});
+byId("video-url").addEventListener("input", () => {
+  probed = null;
+  byId("video-submit").disabled = true;
+});
+byId("video-form").addEventListener("submit", event => {
+  if (!probed) {
+    event.preventDefault();
+    findQualities();
+    return;
+  }
+  const choice = byId("video-form").querySelector("input[name=quality]:checked");
+  const option = probed.options[Number(choice?.value || 0)];
+  submit(event, "/api/media/add", {
+    url: probed.url, title: probed.title, format: option.format, audio: option.audio || "",
+    label: `${option.label} ${option.detail}`.replace("Audio only ", ""),
+  }, () => resetVideo());
+});
+byId("install-ytdlp").addEventListener("click", async () => {
+  try {
+    await request("/api/tools", {action: "install-ytdlp"});
+    await reload();
+  } catch (error) {
+    show(error.message, byId("tool-error"));
+  }
+});
 byId("settings-button").addEventListener("click", () => {
   for (const key of ["parallel", "connections", "rate"]) byId(key).value = state.settings[key] ?? "";
+  byId("clipboard").checked = state.settings.clipboard !== false;
   openDialog("settings-dialog");
+  renderTools();
 });
 byId("refresh").addEventListener("click", () => {
   refreshingId = visible.find(job => selected.has(job.id)).id;
@@ -195,7 +328,7 @@ byId("add-form").addEventListener("submit", event => submit(event, "/api/add", {
 }, () => event.target.reset()));
 byId("settings-form").addEventListener("submit", event => submit(event, "/api/settings", {
   parallel: byId("parallel").valueAsNumber, connections: byId("connections").valueAsNumber,
-  rate: byId("rate").valueAsNumber,
+  rate: byId("rate").valueAsNumber, clipboard: byId("clipboard").checked,
 }));
 byId("refresh-form").addEventListener("submit", event => submit(event, "/api/action", {
   action: "refresh", ids: [refreshingId], url: byId("replacement").value.trim(),

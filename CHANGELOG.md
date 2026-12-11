@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.4.1
+
+- YouTube works again with current yt-dlp: **Install** in Settings now also installs Deno, the JavaScript runtime yt-dlp needs for YouTube, and checks its SHA-256. Settings shows its status.
+- Within the quality you pick, Rah prefers H.264 video and AAC audio so files play everywhere.
+- HLS (`.m3u8`) and DASH (`.mpd`) links you add, copy or send from the browser become video downloads instead of saving the playlist text.
+- Downloads that answer a form submission stay in the browser, because they cannot be requested again.
+- **Download all links** works with many links on sites with large cookies.
+- **Let the next download go to the browser** keeps working when Chrome puts the extension to sleep.
+- The extension no longer wakes up for ordinary page traffic; it watches only media and playlist requests.
+- The browser helper does not open a second window when Rah runs in a web browser tab, and finds Rah even when the browser starts it with a short PATH.
+
+## 0.4.0
+
+- Browser integration for Google Chrome, Chromium and Firefox. Downloads you start in the browser go to Rah, with the browser's cookies and referrer so signed-in downloads work. Choose file types, a minimum size and sites to skip in the extension's settings, or let the next download go to the browser.
+- A **Download this video** button appears on video players. Pick a quality (1080p, 720p, …) or audio only as MP3, IDM-style. Rah uses yt-dlp and ffmpeg and installs and updates its own copy of yt-dlp from Settings.
+- Right-click menus: **Download with Rah**, **Download this video with Rah**, **Download video from this page…** and **Download all links with Rah…** with filters by file type.
+- The extension's toolbar button lists video and HLS/DASH streams found on the page.
+- New **Download video** window inside Rah for pasting a video page address.
+- Clipboard monitoring: copy a download link and Rah offers to download it. Turn it off in Settings.
+- Chrome and Chromium install the extension automatically. Firefox does so once the add-on is signed by Mozilla (see `packaging/FIREFOX-SIGNING.md`).
+
+## 0.3.0
+
+- New Rah app icon in the applications menu, panel, window switcher and the app's own header.
+- The menu entry shows up right after installing, without logging out, and can be pinned to the panel or added to the desktop.
+- Right-click the menu entry and choose **Open in Web Browser** to use your browser instead of the app window.
+- Search the menu for "download" or «دانلود» to find Rah.
+
 ## 0.2.0
 
 - Launch Rah in its own resizable desktop window from the Linux applications menu or with `rah-download-manager` on a graphical desktop.

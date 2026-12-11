@@ -1,0 +1,20 @@
+"use strict";
+const assert = require("node:assert/strict");
+const {DEFAULT_SETTINGS, isWebUrl, fileName, nameFromUrl, extensionOf, typeList, hostExcluded} = require("../extension/common.js");
+
+assert.equal(isWebUrl("https://example.com/a.zip"), true);
+assert.equal(isWebUrl("blob:https://example.com/x"), false);
+assert.equal(isWebUrl("https://user:pw@example.com/"), false);
+assert.equal(fileName("/home/me/Downloads/report (1).pdf"), "report (1).pdf");
+assert.equal(nameFromUrl("https://cdn.example/files/My%20Movie.mkv?token=1"), "My Movie.mkv");
+assert.equal(extensionOf("Setup.EXE"), "exe");
+assert.equal(extensionOf("README"), "");
+const types = typeList(DEFAULT_SETTINGS);
+for (const type of ["zip", "mp4", "pdf", "iso", "mp3"]) assert.ok(types.has(type), type);
+assert.ok(!types.has("html"));
+const settings = {exclude: "example.com *.bank.test"};
+assert.equal(hostExcluded("https://dl.example.com/a.zip", settings), true);
+assert.equal(hostExcluded("https://example.com/a.zip", settings), true);
+assert.equal(hostExcluded("https://notexample.com/a.zip", settings), false);
+assert.equal(hostExcluded("https://online.bank.test/x.pdf", settings), true);
+console.log("Extension helpers passed.");
