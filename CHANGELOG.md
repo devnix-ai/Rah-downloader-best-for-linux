@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.2
+
+- Closing the window keeps Rah running. Choose in Settings: minimized in the panel (default), hidden in the system tray, or quit.
+- Rah's icon in the system tray (Cinnamon, MATE, Xfce, and AppIndicator desktops): click to show or hide the window; right-click for **Open Rah** and **Quit Rah**. The tooltip shows active downloads and speed.
+- **Start Rah when I log in** in Settings starts Rah minimized at login, so scheduled downloads run. It appears in the desktop's Startup Applications too.
+- Opening Rah from the menu while it runs brings the existing window back. Quit with Ctrl+Q or from the tray; Rah asks first if downloads are active.
+
 ## 0.4.1
 
 - YouTube works again with current yt-dlp: **Install** in Settings now also installs Deno, the JavaScript runtime yt-dlp needs for YouTube, and checks its SHA-256. Settings shows its status.

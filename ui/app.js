@@ -311,6 +311,8 @@ byId("install-ytdlp").addEventListener("click", async () => {
 byId("settings-button").addEventListener("click", () => {
   for (const key of ["parallel", "connections", "rate"]) byId(key).value = state.settings[key] ?? "";
   byId("clipboard").checked = state.settings.clipboard !== false;
+  byId("on-close").value = state.settings.on_close || "minimize";
+  byId("autostart").checked = Boolean(state.autostart);
   openDialog("settings-dialog");
   renderTools();
 });
@@ -329,6 +331,7 @@ byId("add-form").addEventListener("submit", event => submit(event, "/api/add", {
 byId("settings-form").addEventListener("submit", event => submit(event, "/api/settings", {
   parallel: byId("parallel").valueAsNumber, connections: byId("connections").valueAsNumber,
   rate: byId("rate").valueAsNumber, clipboard: byId("clipboard").checked,
+  on_close: byId("on-close").value, autostart: byId("autostart").checked,
 }));
 byId("refresh-form").addEventListener("submit", event => submit(event, "/api/action", {
   action: "refresh", ids: [refreshingId], url: byId("replacement").value.trim(),

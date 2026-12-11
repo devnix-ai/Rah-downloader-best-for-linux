@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 PROFILE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "rah"
 ENDPOINT = PROFILE / "endpoint.json"
 LAUNCHER = shutil.which("rah-download-manager") or "/usr/bin/rah-download-manager"

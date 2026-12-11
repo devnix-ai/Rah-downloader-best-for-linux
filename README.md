@@ -4,13 +4,13 @@ Rah is a free download manager for Linux with a standalone desktop window, in th
 
 ## Install on Linux Mint
 
-Download `rah-download-manager_0.4.1-1_all.deb` from the project's **Releases** page. Open it with the package installer, or run this command from the folder containing the package.
+Download `rah-download-manager_0.4.2-1_all.deb` from the project's **Releases** page. Open it with the package installer, or run this command from the folder containing the package.
 
 ```bash
-sudo apt install ./rah-download-manager_0.4.1-1_all.deb
+sudo apt install ./rah-download-manager_0.4.2-1_all.deb
 ```
 
-Open **Rah Download Manager** from the applications menu or run `rah-download-manager` on your desktop. Minimize the window to keep downloads running. If you quit, the app saves the queue and picks it up when you reopen Rah. Scheduled jobs run while the app is open. If an earlier version is still running, close it before opening the desktop app.
+Open **Rah Download Manager** from the applications menu or run `rah-download-manager` on your desktop. Closing the window keeps Rah running, minimized in the panel or hidden in the system tray (choose in **Settings**); quit with **Ctrl+Q** or from the tray icon. **Start Rah when I log in** in Settings starts it minimized at login. If you quit, the app saves the queue and picks it up when you reopen Rah. Scheduled jobs run while the app is open. If an earlier version is still running, close it before opening the desktop app.
 
 Rah saves files to `~/Downloads/Rah` and stores its queue and settings under `${XDG_STATE_HOME:-~/.local/state}/rah` by default. Upgrades use the existing queue and settings.
 
@@ -74,13 +74,13 @@ Install `dpkg-deb` to build the Debian package from the repository root.
 sh packaging/build-deb.sh
 ```
 
-The build writes `rah-download-manager_0.4.1-1_all.deb` and `rah-firefox-0.4.1.zip` (for Mozilla signing) to the project folder. Pass an output directory to write them elsewhere.
+The build writes `rah-download-manager_0.4.2-1_all.deb` and `rah-firefox-0.4.2.zip` (for Mozilla signing) to the project folder. Pass an output directory to write them elsewhere.
 
 `packaging/keys/chrome-extension.pem` signs the Chrome extension and fixes its ID. Keep a backup: with a different key the extension gets a new ID and the browser helper stops trusting it.
 
 ## GitHub releases
 
-Publish the source files in the repository. Create a GitHub Release tagged `v0.4.1` from the corresponding commit, use the [changelog](CHANGELOG.md) for the release notes, and attach `rah-download-manager_0.4.1-1_all.deb` as a release asset.
+Publish the source files in the repository. Create a GitHub Release tagged `v0.4.2` from the corresponding commit, use the [changelog](CHANGELOG.md) for the release notes, and attach `rah-download-manager_0.4.2-1_all.deb` as a release asset.
 
 Rah is available under the [MIT License](LICENSE).
 

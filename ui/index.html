@@ -67,6 +67,14 @@
       <label>Combined speed limit (KiB/s) <input id="rate" type="number" min="0" max="1048576" required></label>
       <p class="support">Use 0 for unlimited, or 16 and above for a speed limit.</p>
       <label class="check"><input type="checkbox" id="clipboard"> Offer download links I copy to the clipboard</label>
+      <label>When I close the window
+        <select id="on-close">
+          <option value="minimize">Keep Rah running, minimized in the panel</option>
+          <option value="tray">Keep Rah running in the system tray</option>
+          <option value="quit">Quit Rah</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="autostart"> Start Rah when I log in (minimized)</label>
       <section class="tools" aria-labelledby="tools-heading">
         <h3 id="tools-heading">Video downloads</h3>
         <p class="tool-line"><span>yt-dlp</span><strong id="tool-ytdlp">Checking…</strong><button type="button" id="install-ytdlp">Install</button></p>

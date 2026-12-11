@@ -9,6 +9,7 @@ import threading
 
 import gi
 
+gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, WebKit2
@@ -83,28 +84,93 @@ def watch_clipboard(window, view, manager):
     clipboard.connect("owner-change", lambda board, _event: board.request_text(received, True))
 
 
-def confirm_close(window, _event, manager):
+def active_jobs(manager):
     pending = {"queued", "downloading", "pausing"}
-    if not any(job["status"] in pending for job in manager.snapshot()["jobs"]):
-        return False
+    jobs = manager.snapshot()["jobs"]
+    return [job for job in jobs if job["status"] in pending]
 
+
+def confirm_quit(window, manager):
+    """Ask before quitting while downloads are active or scheduled. True means quit."""
+    if not active_jobs(manager):
+        return True
+    window.present()
     dialog = Gtk.MessageDialog(
         transient_for=window, modal=True, message_type=Gtk.MessageType.QUESTION,
         buttons=Gtk.ButtonsType.NONE, text="Quit Rah Download Manager?",
     )
     dialog.format_secondary_text(
         "Active and scheduled downloads will wait until you reopen Rah. "
-        "Minimize the window to keep downloading."
+        "Close the window instead to keep downloading."
     )
-    dialog.add_button("Keep Rah open", Gtk.ResponseType.CANCEL)
+    dialog.add_button("Keep Rah running", Gtk.ResponseType.CANCEL)
     dialog.add_button("Quit Rah", Gtk.ResponseType.ACCEPT)
     dialog.set_default_response(Gtk.ResponseType.CANCEL)
     response = dialog.run()
     dialog.destroy()
-    return response != Gtk.ResponseType.ACCEPT
+    return response == Gtk.ResponseType.ACCEPT
 
 
-def run_desktop(session, profile_key):
+class Tray:
+    """Rah's icon in the system tray: Cinnamon's XApp icon, then AppIndicator, then the classic tray."""
+
+    def __init__(self, icon, toggle, show, quit):
+        self.kind = None
+        self.icon = None
+        menu = Gtk.Menu()
+        for label, callback in (("Open Rah", show), (None, None), ("Quit Rah", quit)):
+            item = Gtk.SeparatorMenuItem() if label is None else Gtk.MenuItem(label=label)
+            if callback:
+                item.connect("activate", lambda _item, run=callback: run())
+            menu.append(item)
+        menu.show_all()
+        self.menu = menu
+        with contextlib.suppress(ValueError, ImportError, AttributeError, GLib.Error):
+            gi.require_version("XApp", "1.0")
+            from gi.repository import XApp
+
+            self.icon = XApp.StatusIcon()
+            self.icon.set_name("rah-download-manager")
+            self.icon.set_icon_name(icon)
+            self.icon.set_secondary_menu(menu)
+            self.icon.connect("activate", lambda *_: toggle())
+            self.icon.set_visible(True)
+            self.kind = "xapp"
+            self.monitors = XApp.StatusIcon.any_monitors
+            return
+        with contextlib.suppress(ValueError, ImportError, AttributeError, GLib.Error):
+            gi.require_version("AyatanaAppIndicator3", "0.1")
+            from gi.repository import AyatanaAppIndicator3 as indicator
+
+            self.icon = indicator.Indicator.new("rah-download-manager", icon, indicator.IndicatorCategory.APPLICATION_STATUS)
+            self.icon.set_status(indicator.IndicatorStatus.ACTIVE)
+            self.icon.set_menu(menu)
+            self.kind = "indicator"
+            return
+        with contextlib.suppress(AttributeError, GLib.Error):
+            self.icon = Gtk.StatusIcon.new_from_icon_name(icon) if not os.path.isabs(icon) else Gtk.StatusIcon.new_from_file(icon)
+            self.icon.connect("activate", lambda *_: toggle())
+            self.icon.connect("popup-menu", lambda _icon, button, time: menu.popup(None, None, None, None, button, time))
+            self.kind = "status"
+
+    def available(self):
+        """True when the user can see the icon, so hiding the window is safe."""
+        if self.kind == "xapp":
+            return bool(self.monitors())  # A Cinnamon, MATE or Xfce tray is showing XApp icons.
+        if self.kind == "indicator":
+            return True
+        if self.kind == "status":
+            return self.icon.is_embedded()
+        return False
+
+    def set_tooltip(self, text):
+        if self.kind in {"xapp", "status"}:
+            self.icon.set_tooltip_text(text)
+        elif self.kind == "indicator":
+            self.icon.set_title(text)
+
+
+def run_desktop(session, profile_key, start_hidden=False):
     GLib.set_prgname("rah-download-manager")
     GLib.set_application_name(APP_NAME)
     if not Gtk.init_check()[0]:
@@ -117,13 +183,66 @@ def run_desktop(session, profile_key):
         app_id = f"{APP_ID}.p{profile_id}"
     app = Gtk.Application(application_id=app_id)
     failed = False
+    state = {"window": None, "manager": None, "tray": None, "told": False}
+
+    def show_window():
+        if state["window"] is not None:
+            state["window"].deiconify()
+            state["window"].present()
+
+    def toggle_window():
+        window = state["window"]
+        if window is None:
+            return
+        if window.get_visible() and window.is_active():
+            put_away(window)
+        else:
+            show_window()
+
+    def put_away(window):
+        """Closing the window keeps Rah running: minimized in the panel, or hidden in the tray."""
+        mode = state["manager"].settings.get("on_close", "minimize")
+        tray = state["tray"]
+        if mode == "tray" and tray is not None and tray.available():
+            window.hide()
+            if not state["told"]:
+                state["told"] = True
+                notice = Gio.Notification.new("Rah is still running")
+                notice.set_body("Downloads continue. Click Rah's icon in the tray to open it again.")
+                app.send_notification("hidden", notice)
+        else:
+            window.iconify()
+
+    def quit_app():
+        window, manager = state["window"], state["manager"]
+        if window is None or confirm_quit(window, manager):
+            app.quit()
+
+    def on_delete(window, _event):
+        if state["manager"].settings.get("on_close", "minimize") == "quit":
+            if confirm_quit(window, state["manager"]):
+                app.quit()
+            return True
+        put_away(window)
+        return True
+
+    def update_tooltip():
+        if state["tray"] is not None and state["manager"] is not None:
+            jobs = state["manager"].snapshot()["jobs"]
+            running = sum(job["status"] == "downloading" for job in jobs)
+            waiting = sum(job["status"] == "queued" for job in jobs)
+            speed = sum(job["speed"] for job in jobs)
+            text = APP_NAME if not running and not waiting else (
+                f"Rah: {running} downloading, {waiting} waiting · {speed / 1048576:.1f} MiB/s"
+            )
+            state["tray"].set_tooltip(text)
+        return GLib.SOURCE_CONTINUE
 
     with contextlib.ExitStack() as resources:
         def activate(application):
             nonlocal failed
-            window = application.get_active_window()
-            if window is not None:
-                window.present()
+            if state["window"] is not None:
+                show_window()  # Opening Rah again brings the running window back.
                 return
 
             try:
@@ -138,26 +257,35 @@ def run_desktop(session, profile_key):
 
             window = Gtk.ApplicationWindow(application=application, title=APP_NAME)
             window.set_default_size(1100, 700)
-            window.connect("delete-event", confirm_close, manager)
+            window.connect("delete-event", on_delete)
+            state.update(window=window, manager=manager)
+            theme = Gtk.IconTheme.get_default()
+            icon = APP_ICON if theme is not None and theme.has_icon(APP_ICON) else SOURCE_ICON
+            state["tray"] = Tray(icon, toggle_window, show_window, quit_app)
+            update_tooltip()
+            resources.callback(GLib.source_remove, GLib.timeout_add_seconds(2, update_tooltip))
 
             view = WebKit2.WebView.new_with_context(WebKit2.WebContext.new_ephemeral())
             view.connect("decide-policy", keep_navigation_local, address)
             window.add(view)
-            window.show_all()
             view.load_uri(address)
             watch_clipboard(window, view, manager)
+            view.show()
+            if start_hidden:
+                # Started at login: stay out of the way until the tray icon settles.
+                window.realize()
+                GLib.timeout_add(1500, lambda: put_away(window) or GLib.SOURCE_REMOVE)
+                window.show()
+                window.iconify()
+            else:
+                window.show_all()
 
         def quit_from_signal():
             app.quit()
             return GLib.SOURCE_CONTINUE
 
-        def request_quit(*_):
-            window = app.get_active_window()
-            if window is not None:
-                window.close()
-
         quit_action = Gio.SimpleAction.new("quit", None)
-        quit_action.connect("activate", request_quit)
+        quit_action.connect("activate", lambda *_: quit_app())
         app.add_action(quit_action)
         app.set_accels_for_action("app.quit", ["<Primary>q"])
         app.connect("activate", activate)
