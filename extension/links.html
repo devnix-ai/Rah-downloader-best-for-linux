@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Download all links — Rah</title>
+  <link rel="stylesheet" href="ui.css">
+  <style>
+    .filters { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+    .filters input[type=text] { flex: 1 1 14rem; }
+    .chips { display: flex; gap: .35rem; flex-wrap: wrap; margin: .7rem 0; }
+    .chips button[aria-pressed=true] { background: #1d2f2d; border-color: #3a6258; color: var(--accent); }
+    .list { border: 1px solid var(--edge); border-radius: .7rem; height: calc(100vh - 16.5rem); min-height: 12rem; overflow: auto; }
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    td, th { padding: .45rem .6rem; border-bottom: 1px solid var(--edge); text-align: left; }
+    th { position: sticky; top: 0; background: var(--surface); color: var(--muted); font-size: .8rem; }
+    th:first-child, td:first-child { width: 2.4rem; }
+    th:last-child, td:last-child { width: 4.5rem; color: var(--muted); }
+    td span, td small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    td small { color: var(--muted); font-size: .8rem; }
+    footer { display: flex; justify-content: space-between; align-items: center; gap: .6rem; margin-top: .8rem; }
+  </style>
+  <script src="common.js" defer></script>
+  <script src="links.js" defer></script>
+</head>
+<body>
+  <header class="bar"><img src="icons/icon-48.png" alt=""><h1>Download all links<small id="page">Rah Download Manager</small></h1></header>
+  <main>
+    <div class="filters">
+      <input type="text" id="search" placeholder="Filter by name or address (for example: .pdf)" aria-label="Filter links">
+      <label class="muted"><input type="checkbox" id="files-only" checked> Files only</label>
+    </div>
+    <div class="chips" id="chips" aria-label="File types"></div>
+    <div class="list">
+      <table>
+        <thead><tr><th><input type="checkbox" id="all" aria-label="Select all shown links"></th><th>Link</th><th>Type</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="notice" id="notice" role="status" hidden></p>
+    <footer>
+      <span class="muted" id="count"></span>
+      <span class="actions" style="margin:0"><button type="button" id="close">Close</button><button type="button" class="primary" id="download" disabled>Download selected</button></span>
+    </footer>
+  </main>
+</body>
+</html>

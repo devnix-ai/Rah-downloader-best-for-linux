@@ -1,14 +1,23 @@
 [Desktop Entry]
 Type=Application
+Version=1.0
 Name=Rah Download Manager
 Name[fa]=مدیریت دانلود راه
-Comment=Queue and manage downloads
-Comment[fa]=صف‌بندی و مدیریت دانلودها
+GenericName=Download Manager
+GenericName[fa]=مدیریت دانلود
+Comment=Queue, schedule and resume downloads
+Comment[fa]=صف‌بندی، زمان‌بندی و ادامهٔ دانلودها
 Exec=rah-download-manager --desktop
 TryExec=rah-download-manager
-Icon=folder-download
+Icon=rah-download-manager
 Terminal=false
 StartupNotify=true
 StartupWMClass=rah-download-manager
 Categories=Network;FileTransfer;
-Keywords=Download;Queue;Video;
+Keywords=Download;Downloader;Queue;Video;Accelerator;دانلود;
+Actions=open-in-browser;
+
+[Desktop Action open-in-browser]
+Name=Open in Web Browser
+Name[fa]=باز کردن در مرورگر
+Exec=rah-download-manager --browser

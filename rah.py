@@ -11,9 +11,12 @@ import hmac
 import json
 import mimetypes
 import os
+import platform
 import re
 import secrets
+import shutil
 import signal
+import subprocess
 import threading
 import time
 import urllib.error
@@ -21,13 +24,15 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
+import zipfile
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+VERSION = "0.4.1"
 CHUNK = 64 * 1024
 MIN_SEGMENT = 2 * 1024 * 1024
-BODY_LIMIT = 256 * 1024
+BODY_LIMIT = 4 * 1024 * 1024
 TIMEOUT = 8
 ASSETS = Path(__file__).resolve().parent / "ui"
 RANGE = re.compile(r"bytes (\d+)-(\d+)/(\d+)")
@@ -39,6 +44,95 @@ KINDS = {
     "Images": {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif"},
     "Software": {".deb", ".rpm", ".appimage", ".iso", ".flatpak", ".exe"},
 }
+DOWNLOAD_SUFFIXES = set().union(*KINDS.values()) - {".svg", ".txt", ".csv"}
+FORMAT_SELECTOR = re.compile(r"[A-Za-z0-9_\[\]<>=+/.*:,\-]{1,200}")
+YTDLP_RELEASE = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/"
+DENO_RELEASE = "https://github.com/denoland/deno/releases/latest/download/"
+STREAM_SUFFIXES = {".m3u8", ".mpd"}
+
+
+def is_download_link(text: str) -> bool:
+    """True for a single HTTP(S) URL that points at a file type Rah handles."""
+    try:
+        url = urllib.parse.urlsplit(text.strip())
+    except ValueError:
+        return False
+    if url.scheme not in {"http", "https"} or not url.hostname or any(c.isspace() for c in text.strip()):
+        return False
+    suffix = Path(urllib.parse.unquote(url.path)).suffix.lower()
+    return suffix in DOWNLOAD_SUFFIXES or suffix == ".m3u8"
+
+
+def clean_text(value, limit, label):
+    if value in (None, ""):
+        return ""
+    if not isinstance(value, str) or len(value) > limit or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise Invalid(f"The browser sent an invalid {label}.")
+    return value
+
+
+def browser_headers(values) -> dict:
+    """Referrer, cookies and user agent that the browser used, so signed-in downloads work."""
+    headers = {}
+    referrer = clean_text(values.get("referrer"), 4096, "referrer")
+    if referrer:
+        with contextlib.suppress(Invalid):
+            headers["Referer"] = clean_url(referrer)
+    if cookie := clean_text(values.get("cookie"), 16384, "cookie"):
+        headers["Cookie"] = cookie
+    if agent := clean_text(values.get("user_agent"), 512, "user agent"):
+        headers["User-Agent"] = agent
+    return headers
+
+
+def clean_cookies(values) -> list:
+    """Cookie records from the browser extension, for yt-dlp's cookie file."""
+    cookies = values.get("cookies") or []
+    if not isinstance(cookies, list) or len(cookies) > 300:
+        raise Invalid("The browser sent invalid cookies.")
+    result = []
+    for item in cookies:
+        if not isinstance(item, dict):
+            raise Invalid("The browser sent invalid cookies.")
+        record = {
+            "domain": clean_text(item.get("domain"), 255, "cookie"),
+            "path": clean_text(item.get("path") or "/", 1024, "cookie"),
+            "name": clean_text(item.get("name"), 1024, "cookie"),
+            "value": clean_text(item.get("value"), 8192, "cookie"),
+            "secure": item.get("secure") is True,
+            "expires": int(item["expires"]) if type(item.get("expires")) in (int, float) and item["expires"] > 0 else 0,
+            "host_only": item.get("hostOnly") is True,
+        }
+        if record["domain"] and record["name"] and "\t" not in "".join(map(str, record.values())):
+            result.append(record)
+    return result
+
+
+def find_tool(profile: Path, name: str):
+    """Rah's own copy first, then the user's ~/.local/bin, then the system."""
+    for candidate in (profile / "bin" / name, Path.home() / ".local" / "bin" / name):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return shutil.which(name)
+
+
+def find_ytdlp(profile: Path):
+    return find_tool(profile, "yt-dlp")
+
+
+def tool_environment(profile: Path):
+    """yt-dlp looks for Deno (needed for YouTube) on PATH, so put Rah's tools first."""
+    environment = dict(os.environ)
+    environment["PATH"] = os.pathsep.join([str(profile / "bin"), environment.get("PATH", "/usr/bin:/bin")])
+    return environment
+
+
+def tool_version(command, pattern=r"\S+"):
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        output = subprocess.run(command, capture_output=True, text=True, timeout=30).stdout
+        if match := re.search(pattern, output):
+            return match.group(match.lastindex or 0)[:40]
+    return ""
 
 
 class Invalid(ValueError):
@@ -120,15 +214,18 @@ class HTTPOnlyRedirect(urllib.request.HTTPRedirectHandler):
             url = clean_url(url)
         except Invalid as error:
             raise TransferError("The server redirected to an unsupported address.") from error
-        return super().redirect_request(request, file, code, message, headers, url)
+        follow = super().redirect_request(request, file, code, message, headers, url)
+        if follow is not None and urllib.parse.urlsplit(url).hostname != urllib.parse.urlsplit(request.full_url).hostname:
+            follow.remove_header("Cookie")  # Never send a site's cookies to another host.
+        return follow
 
 
 OPENER = urllib.request.build_opener(HTTPOnlyRedirect)
 
 
-def open_url(url, **headers):
+def open_url(url, extra=None, **headers):
     request = urllib.request.Request(
-        url, headers={"Accept-Encoding": "identity", "User-Agent": "RahDownloadManager/0.1", **headers}
+        url, headers={"Accept-Encoding": "identity", "User-Agent": f"RahDownloadManager/{VERSION}", **(extra or {}), **headers}
     )
     return OPENER.open(request, timeout=TIMEOUT)
 
@@ -139,14 +236,14 @@ def source_id(url):
     return hashlib.sha256(location.encode()).hexdigest()
 
 
-def inspect_file(url, connections):
+def inspect_file(url, connections, extra=None):
     try:
-        response = open_url(url, Range="bytes=0-0")
+        response = open_url(url, extra, Range="bytes=0-0")
     except urllib.error.HTTPError as error:
         if error.code not in {400, 416, 501}:
             raise
         error.close()
-        response = open_url(url)
+        response = open_url(url, extra)
     with response:
         hint = response_name(url, {})
         suffix = Path(hint).suffix.lower()
@@ -213,6 +310,8 @@ class Manager:
             self.state = json.loads(self.statefile.read_text())
         self.jobs = self.state["jobs"]
         self.settings = self.state["settings"]
+        self.settings.setdefault("clipboard", True)
+        self.tool_info = {"ytdlp": "", "deno": "", "ffmpeg": bool(shutil.which("ffmpeg")), "installing": False, "error": ""}
         self.active = {}
         self.lock = threading.RLock()
         self.closed = threading.Event()
@@ -226,6 +325,7 @@ class Manager:
                 self.clean_parts(self.parts(job))
         self.dispatch = threading.Thread(target=self.loop, name="scheduler", daemon=True)
         self.dispatch.start()
+        threading.Thread(target=self.check_tools, name="tools", daemon=True).start()
 
     def save(self):
         write_json(self.statefile, self.state)
@@ -233,10 +333,13 @@ class Manager:
     def snapshot(self):
         with self.lock:
             jobs = [
-                {key: value for key, value in item.items() if key not in {"url", "publish"}}
+                {key: value for key, value in item.items() if key not in {"url", "publish", "headers", "cookies"}}
                 for item in self.jobs.values()
             ]
-            return {"jobs": jobs, "settings": dict(self.settings), "destination": str(self.destination)}
+            return {
+                "jobs": jobs, "settings": dict(self.settings), "destination": str(self.destination),
+                "tools": dict(self.tool_info), "version": VERSION,
+            }
 
     def configure(self, values):
         rules = {"parallel": (1, 8), "connections": (1, 8), "rate": (0, 1024 * 1024)}
@@ -246,16 +349,33 @@ class Manager:
                 raise Invalid("Check the download settings.")
         if 0 < values["rate"] < 16:
             raise Invalid("Use at least 16 KiB/s or 0 for unlimited.")
+        clipboard = values.get("clipboard", self.settings["clipboard"])
+        if not isinstance(clipboard, bool):
+            raise Invalid("Check the download settings.")
         with self.lock:
+            self.settings["clipboard"] = clipboard
             self.settings.update({key: values[key] for key in rules})
             self.limiter.set_rate(self.settings["rate"] * 1024)
             self.save()
 
     def add(self, values):
-        lines = values.get("urls")
-        if not isinstance(lines, str):
-            raise Invalid("Enter one link per line.")
-        urls = list(dict.fromkeys(clean_url(line) for line in lines.splitlines() if line.strip()))
+        items = values.get("items")
+        if items is not None:
+            # Links handed over by the browser extension, with the browser's referrer and cookies.
+            if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+                raise Invalid("The browser sent an invalid download.")
+            extras = {}
+            for item in items:
+                url = clean_url(item.get("url"))
+                hint = clean_text(item.get("filename"), 1024, "file name")
+                extras.setdefault(url, {"headers": browser_headers(item), "hint": safe_name(Path(hint).name) if hint else ""})
+            urls = list(extras)
+        else:
+            lines = values.get("urls")
+            if not isinstance(lines, str):
+                raise Invalid("Enter one link per line.")
+            urls = list(dict.fromkeys(clean_url(line) for line in lines.splitlines() if line.strip()))
+            extras = {}
         if not 1 <= len(urls) <= 150:
             raise Invalid("Add between 1 and 150 links at a time.")
         checksum = values.get("checksum", "")
@@ -267,8 +387,21 @@ class Manager:
         if type(scheduled) not in (int, float) or not 0 <= scheduled < 32_503_680_000:
             raise Invalid("Check the scheduled date and time.")
         paused = values.get("paused") is True
+        streams = [url for url in urls if Path(urllib.parse.urlsplit(url).path).suffix.lower() in STREAM_SUFFIXES]
+        for url in streams:
+            # HLS and DASH playlists are videos in pieces: yt-dlp and ffmpeg put them together.
+            extra = extras.get(url, {})
+            self.add_media({
+                "url": url, "title": Path(urllib.parse.unquote(urllib.parse.urlsplit(url).path)).stem or "video",
+                "format": "bestvideo+bestaudio/best" if self.tool_info["ffmpeg"] else "best",
+                "label": "Stream", "paused": paused, "scheduled": scheduled,
+                "referrer": extra.get("headers", {}).get("Referer", ""),
+                "user_agent": extra.get("headers", {}).get("User-Agent", ""),
+            })
         with self.lock:
             for url in urls:
+                if url in streams:
+                    continue
                 key = uuid.uuid4().hex
                 address = urllib.parse.urlsplit(url)
                 self.jobs[key] = {
@@ -278,6 +411,12 @@ class Manager:
                     "scheduled": scheduled, "done": 0, "total": 0, "speed": 0,
                     "checksum": checksum.lower(), "created": time.time(),
                 }
+                if extra := extras.get(url):
+                    self.jobs[key]["headers"] = extra["headers"]
+                    if extra["hint"]:
+                        self.jobs[key]["hint"] = extra["hint"]
+                        if not Path(self.jobs[key]["name"]).suffix:
+                            self.jobs[key]["name"] = extra["hint"]
                 self.jobs[key]["category"] = self.category(self.jobs[key]["name"])
             self.save()
         return len(urls)
@@ -316,9 +455,14 @@ class Manager:
                 if action == "start" and job["status"] in {"paused", "failed", "queued"}:
                     job.update(status="queued", scheduled=0, error="")
                 if action == "remove":
-                    self.clean_parts(self.parts(job))
+                    if job.get("kind") == "media":
+                        shutil.rmtree(self.parts(job), ignore_errors=True)
+                    else:
+                        self.clean_parts(self.parts(job))
                     del self.jobs[key]
                 if action == "refresh":
+                    if job.get("kind") == "media":
+                        raise Invalid("Video downloads keep their page address. Remove and add the video again.")
                     job.update(url=url, host=urllib.parse.urlsplit(url).netloc, error="", status="paused")
             self.save()
 
@@ -351,7 +495,7 @@ class Manager:
             job["done"] = done
             job["speed"] = int(max(0, done - baseline) / max(0.2, time.monotonic() - started))
 
-    def download_part(self, url, path, metadata, bounds, stop, progress):
+    def download_part(self, url, path, metadata, bounds, stop, progress, extra=None):
         headers = {}
         mode = "wb"
         budget = metadata["size"] or None
@@ -367,7 +511,7 @@ class Manager:
             mode = "ab"
         if stop.is_set():
             raise Interrupted()
-        with open_url(url, **headers) as response:
+        with open_url(url, extra, **headers) as response:
             if bounds and (
                 response.status != 206
                 or content_range(response) != (low + saved, high, metadata["size"])
@@ -455,7 +599,8 @@ class Manager:
         url = job["url"]
         if old.get("requested_source") == source_id(url) and old.get("ranges"):
             connections = len(old["ranges"])
-        metadata = inspect_file(url, connections)
+        extra = job.get("headers") or {}
+        metadata = inspect_file(url, connections, extra)
         if (not metadata["ranges"] or not old or any(
             old.get(field) != metadata[field] for field in ("size", "etag", "source", "requested_source", "ranges")
         )):
@@ -465,6 +610,8 @@ class Manager:
         write_json(metadata_path, metadata)
         with self.lock:
             name = metadata["name"]
+            if job.get("hint") and not Path(name).suffix:
+                name = job["hint"]
             job.update(name=name, category=self.category(name), total=metadata["size"], done=0)
             self.save()
         ranges = metadata["ranges"]
@@ -484,7 +631,7 @@ class Manager:
         if ranges:
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(ranges)) as pool:
                 tasks = [
-                    pool.submit(self.download_part, url, path, metadata, bounds, stop, progress)
+                    pool.submit(self.download_part, url, path, metadata, bounds, stop, progress, extra)
                     for path, bounds in zip(files, ranges)
                 ]
                 for task in concurrent.futures.as_completed(tasks):
@@ -508,13 +655,16 @@ class Manager:
                     os.fsync(file.fileno())
         else:
             ready = files[0]
-            self.download_part(url, ready, metadata, None, stop, progress)
+            self.download_part(url, ready, metadata, None, stop, progress, extra)
         self.finalize(job, folder, ready, stop)
 
     def run(self, job, stop, connections):
         failure = ""
         try:
-            self.transfer(job, stop, connections)
+            if job.get("kind") == "media":
+                self.transfer_media(job, stop)
+            else:
+                self.transfer(job, stop, connections)
         except Interrupted:
             pass
         except urllib.error.HTTPError as error:
@@ -536,8 +686,302 @@ class Manager:
                     else:
                         job.update(status="failed" if failure else "paused", error=failure)
                 job["speed"] = 0
+                job.pop("note", None)
                 self.active.pop(job["id"], None)
                 self.save()
+
+    # ---- Video and audio from web pages (yt-dlp) -------------------------------------------
+
+    def check_tools(self):
+        ytdlp = find_ytdlp(self.path)
+        deno = find_tool(self.path, "deno")
+        info = {
+            "ytdlp": tool_version([ytdlp, "--version"]) if ytdlp else "",
+            "deno": tool_version([deno, "--version"], r"deno (\S+)") if deno else "",
+            "ffmpeg": bool(shutil.which("ffmpeg")),
+        }
+        with self.lock:
+            self.tool_info.update(info)
+
+    def tools(self, values):
+        if values.get("action") != "install-ytdlp":
+            raise Invalid("Choose a valid tool action.")
+        with self.lock:
+            if self.tool_info["installing"]:
+                return
+            self.tool_info.update(installing=True, error="")
+        threading.Thread(target=self.install_tools, name="install-tools", daemon=True).start()
+
+    def fetch_verified(self, url, checksum_url, pick, target):
+        """Download a release file, check its published SHA-256, then move it into place."""
+        with open_url(checksum_url) as response:
+            sums = response.read(65536).decode("utf-8", "replace")
+        expected = pick(sums)
+        if not re.fullmatch(r"[0-9a-f]{64}", expected or ""):
+            raise TransferError("The release has no checksum, so Rah did not install it.")
+        digest = hashlib.sha256()
+        with open_url(url) as response, target.open("wb") as output:
+            for block in iter(lambda: response.read(CHUNK), b""):
+                digest.update(block)
+                output.write(block)
+        if digest.hexdigest() != expected:
+            target.unlink(missing_ok=True)
+            raise TransferError("A downloaded tool did not match its checksum, so Rah did not install it.")
+
+    def install_tools(self):
+        """Install or update yt-dlp, and Deno, which yt-dlp needs to read YouTube."""
+        error = ""
+        folder = self.path / "bin"
+        scratch = folder / "download.tmp"
+        try:
+            private_dir(folder)
+            self.fetch_verified(
+                YTDLP_RELEASE + "yt-dlp", YTDLP_RELEASE + "SHA2-256SUMS",
+                lambda sums: next((line.split()[0].lower() for line in sums.splitlines()
+                                   if line.split()[-1:] == ["yt-dlp"]), ""),
+                scratch,
+            )
+            scratch.chmod(0o755)
+            scratch.replace(folder / "yt-dlp")
+            machine = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}.get(platform.machine().lower())
+            if machine and ((folder / "deno").exists() or not find_tool(self.path, "deno")):
+                archive = f"deno-{machine}-unknown-linux-gnu.zip"
+                self.fetch_verified(
+                    DENO_RELEASE + archive, DENO_RELEASE + archive + ".sha256sum",
+                    lambda sums: (re.search(r"\b[0-9a-fA-F]{64}\b", sums) or [""])[0].lower(), scratch,
+                )
+                with zipfile.ZipFile(scratch) as bundle, bundle.open("deno") as source, (folder / "deno.tmp").open("wb") as output:
+                    shutil.copyfileobj(source, output)
+                (folder / "deno.tmp").chmod(0o755)
+                (folder / "deno.tmp").replace(folder / "deno")
+        except (OSError, TransferError, urllib.error.URLError, zipfile.BadZipFile, KeyError) as problem:
+            error = str(problem) if isinstance(problem, TransferError) else "Could not download the video tools. Check your internet connection."
+        finally:
+            scratch.unlink(missing_ok=True)
+            (folder / "deno.tmp").unlink(missing_ok=True)
+        self.check_tools()
+        with self.lock:
+            self.tool_info.update(installing=False, error=error)
+
+    def run_ytdlp(self, arguments, timeout=90):
+        tool = find_ytdlp(self.path)
+        if not tool:
+            raise Invalid("Video downloads need yt-dlp. Open Settings in Rah and choose Install under Video downloads.")
+        try:
+            result = subprocess.run([tool, *arguments], capture_output=True, text=True, timeout=timeout,
+                                    env=tool_environment(self.path))
+        except subprocess.TimeoutExpired as error:
+            raise Invalid("The site took too long to answer. Try again.") from error
+        if result.returncode:
+            message = next((line[7:] for line in reversed(result.stderr.splitlines()) if line.startswith("ERROR: ")), "")
+            raise Invalid(message[:300] or "yt-dlp could not read this page.")
+        return result.stdout
+
+    def cookie_file(self, folder, cookies):
+        if not cookies:
+            return None
+        private_dir(folder)
+        path = folder / "cookies.txt"
+        lines = ["# Netscape HTTP Cookie File"]
+        for item in cookies:
+            domain = item["domain"] if item["host_only"] or item["domain"].startswith(".") else "." + item["domain"]
+            lines.append("\t".join([
+                domain, "FALSE" if item["host_only"] else "TRUE", item["path"],
+                "TRUE" if item["secure"] else "FALSE", str(item["expires"]), item["name"], item["value"],
+            ]))
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write("\n".join(lines) + "\n")
+        return path
+
+    def probe(self, values):
+        """List the qualities a page offers, the way IDM's "Download this video" panel does."""
+        url = clean_url(values.get("url"))
+        cookies = clean_cookies(values)
+        headers = browser_headers(values)
+        scratch = self.path / "probe" / uuid.uuid4().hex
+        arguments = ["-J", "--no-playlist", "--no-warnings", "--no-progress"]
+        if "Referer" in headers:
+            arguments += ["--referer", headers["Referer"]]
+        if "User-Agent" in headers:
+            arguments += ["--user-agent", headers["User-Agent"]]
+        try:
+            if cookie_path := self.cookie_file(scratch, cookies):
+                arguments += ["--cookies", str(cookie_path)]
+            info = json.loads(self.run_ytdlp([*arguments, "--", url]))
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+        if info.get("_type") == "playlist":
+            entries = [entry for entry in info.get("entries") or [] if entry]
+            if not entries:
+                raise Invalid("No video was found on this page.")
+            info = entries[0]
+        formats = info.get("formats") or [info]
+        merge = self.tool_info["ffmpeg"]
+
+        def has(item, field):
+            return item.get(field) not in (None, "none")
+
+        def size(item):
+            return int(item.get("filesize") or item.get("filesize_approx") or 0) if item else 0
+
+        videos = [item for item in formats if has(item, "vcodec")]
+        audios = [item for item in formats if not has(item, "vcodec") and has(item, "acodec")]
+        best_audio = max(audios, key=lambda item: (item.get("abr") or 0, item.get("tbr") or 0), default=None)
+        options = []
+        heights = sorted({item["height"] for item in videos if isinstance(item.get("height"), int)}, reverse=True)
+        for height in heights[:8]:
+            candidates = [item for item in videos if item.get("height") == height]
+            if not merge:
+                candidates = [item for item in candidates if has(item, "acodec")]
+                if not candidates:
+                    continue
+            best = max(candidates, key=lambda item: (has(item, "acodec") and not merge, item.get("tbr") or 0))
+            complete = has(best, "acodec")
+            fps = best.get("fps") or 0
+            options.append({
+                "id": f"video-{height}", "kind": "video",
+                "label": f"{height}p" + (f" {round(fps)}fps" if fps and fps > 31 else ""),
+                "detail": "MP4" if merge else (best.get("ext") or "video").upper(),
+                "size": size(best) + (0 if complete else size(best_audio)),
+                "format": (f"bestvideo[height<={height}]+bestaudio/best[height<={height}]" if merge
+                           else f"best[height<={height}]"),
+            })
+        if not options and (videos or not audios):
+            options.append({"id": "video-best", "kind": "video", "label": "Best available",
+                            "detail": str(info.get("ext") or "video").upper(),
+                            "size": size(max(formats, key=lambda item: item.get("tbr") or 0)),
+                            "format": "bestvideo+bestaudio/best" if merge else "best"})
+        if merge and (best_audio or not videos):
+            options.append({"id": "audio-mp3", "kind": "audio", "label": "Audio only", "detail": "MP3",
+                            "size": size(best_audio), "format": "bestaudio/best", "audio": "mp3"})
+        if best_audio:
+            options.append({"id": "audio-original", "kind": "audio", "label": "Audio only",
+                            "detail": (best_audio.get("ext") or "original").upper(),
+                            "size": size(best_audio), "format": "bestaudio/best"})
+        if not options:
+            raise Invalid("No downloadable video or audio was found on this page.")
+        return {
+            "title": str(info.get("title") or "video")[:300],
+            "url": info.get("webpage_url") if isinstance(info.get("webpage_url"), str) and info["webpage_url"].startswith(("http://", "https://")) else url,
+            "thumbnail": info.get("thumbnail") if isinstance(info.get("thumbnail"), str) and info["thumbnail"].startswith("https://") else "",
+            "duration": int(info.get("duration") or 0),
+            "site": str(info.get("extractor_key") or urllib.parse.urlsplit(url).netloc)[:60],
+            "options": options, "merge": merge,
+        }
+
+    def add_media(self, values):
+        url = clean_url(values.get("url"))
+        selector = values.get("format")
+        audio = values.get("audio", "")
+        if not isinstance(selector, str) or not FORMAT_SELECTOR.fullmatch(selector) or audio not in ("", "mp3"):
+            raise Invalid("Choose a quality from the list.")
+        if audio and not self.tool_info["ffmpeg"]:
+            raise Invalid("MP3 conversion needs ffmpeg. Install it with: sudo apt install ffmpeg")
+        title = safe_name(clean_text(values.get("title"), 1024, "title") or "video")
+        label = clean_text(values.get("label"), 80, "quality")
+        cookies = clean_cookies(values)
+        headers = browser_headers(values)
+        scheduled = values.get("scheduled", 0)
+        if type(scheduled) not in (int, float) or not 0 <= scheduled < 32_503_680_000:
+            raise Invalid("Check the scheduled date and time.")
+        key = uuid.uuid4().hex
+        name = f"{title}.{'mp3' if audio else 'mp4'}"
+        with self.lock:
+            self.jobs[key] = {
+                "id": key, "kind": "media", "url": url, "host": urllib.parse.urlsplit(url).netloc,
+                "name": name, "path": "", "category": "Audio" if audio or selector.startswith("bestaudio") else "Video",
+                "status": "paused" if values.get("paused") is True else "queued", "error": "",
+                "scheduled": scheduled, "done": 0, "total": 0, "speed": 0, "checksum": "",
+                "created": time.time(), "format": selector, "audio": audio, "quality": label,
+                "headers": headers, "cookies": cookies,
+            }
+            self.save()
+        return 1
+
+    def transfer_media(self, job, stop):
+        tool = find_ytdlp(self.path)
+        if not tool:
+            raise TransferError("yt-dlp is not installed. Open Settings and choose Install under Video downloads.")
+        folder = self.parts(job)
+        private_dir(folder.parent)
+        private_dir(folder)
+        arguments = [
+            tool, "--no-playlist", "--newline", "--no-colors", "--progress", "--continue", "--no-mtime", "--no-simulate",
+            "-f", job["format"], "--paths", f"home:{self.destination}", "--paths", f"temp:{folder}",
+            "-o", "%(title).150B.%(ext)s" if job.get("audio") or job["category"] == "Audio" else "%(title).150B%(height& - {}p|)s.%(ext)s",
+            "--progress-template",
+            "download:RAH|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s",
+            "--progress-template", "postprocess:RAHPP|%(progress.postprocessor)s",
+            "--print", "after_move:RAHFILE|%(filepath)s",
+        ]
+        if job.get("audio") == "mp3":
+            arguments += ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
+        else:
+            # Within the chosen resolution, prefer H.264 video and AAC audio: they play everywhere.
+            arguments += ["-S", "res,fps,vcodec:h264,acodec:m4a"]
+            if self.tool_info["ffmpeg"] and "+" in job["format"]:
+                arguments += ["--merge-output-format", "mp4/mkv"]
+        if rate := self.settings["rate"]:
+            arguments += ["--limit-rate", f"{rate}K"]
+        headers = job.get("headers") or {}
+        if "Referer" in headers:
+            arguments += ["--referer", headers["Referer"]]
+        if "User-Agent" in headers:
+            arguments += ["--user-agent", headers["User-Agent"]]
+        if cookie_path := self.cookie_file(folder, job.get("cookies")):
+            arguments += ["--cookies", str(cookie_path)]
+        arguments += ["--", job["url"]]
+
+        process = subprocess.Popen(
+            arguments, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            text=True, errors="replace", bufsize=1, start_new_session=True, env=tool_environment(self.path),
+        )
+
+        def watch():
+            stop.wait()
+            if process.poll() is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGTERM)
+
+        threading.Thread(target=watch, daemon=True).start()
+        final_path, failures = [], []
+        with process.stdout:
+            self.read_media_output(job, process.stdout, lambda path: final_path.append(path), failures)
+        process.wait()
+        final = final_path[-1] if final_path else ""
+        failure = failures[-1] if failures else ""
+        if stop.is_set():
+            raise Interrupted()
+        if process.returncode or not final:
+            raise TransferError((failure or "yt-dlp could not download this video.")[:300])
+        target = Path(final)
+        size = target.stat().st_size
+        with self.lock:
+            job.update(status="complete", error="", path=str(target), name=target.name,
+                       category=self.category(target.name), done=size, total=size, speed=0)
+            job.pop("cookies", None)
+            self.save()
+        shutil.rmtree(folder, ignore_errors=True)
+
+    def read_media_output(self, job, lines, finished, failures):
+        for line in lines:
+            line = line.rstrip()
+            if line.startswith("RAH|"):
+                fields = [int(float(value)) if re.fullmatch(r"\d+(\.\d+)?", value) else 0 for value in line.split("|")[1:5]]
+                done, total, estimate, speed = fields + [0] * (4 - len(fields))
+                with self.lock:
+                    job.update(done=done, total=total or estimate, speed=speed)
+                    job.pop("note", None)
+            elif line.startswith("RAHFILE|"):
+                finished(line[8:])
+            elif line.startswith("RAHPP|"):
+                step = line[6:]
+                if step in {"Merger", "ExtractAudio", "VideoConvertor", "FFmpegFixupM3u8"}:
+                    with self.lock:
+                        job.update(note="Merging" if step == "Merger" else "Converting", speed=0)
+            elif line.startswith("ERROR: "):
+                failures.append(line[7:])
 
     def close(self):
         self.closed.set()
@@ -554,6 +998,7 @@ class Manager:
 def make_handler(manager, token):
     class Handler(BaseHTTPRequestHandler):
         timeout = TIMEOUT
+        server_version = f"Rah/{VERSION}"
 
         def log_message(self, *_):
             pass
@@ -566,7 +1011,7 @@ def make_handler(manager, token):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' https:; frame-ancestors 'none'; base-uri 'none'")
             self.end_headers()
             self.wfile.write(body)
 
@@ -582,7 +1027,7 @@ def make_handler(manager, token):
             route = urllib.parse.urlsplit(self.path).path
             if route == "/api/state":
                 return self.reply_json(200, manager.snapshot())
-            assets = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css"}
+            assets = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/icon.svg": "icon.svg"}
             if route not in assets:
                 return self.reply_json(404, {"error": "Page not found."})
             path = ASSETS / assets[route]
@@ -590,6 +1035,8 @@ def make_handler(manager, token):
             if route == "/":
                 data = data.replace(b"{{LOCAL_TOKEN}}", token.encode())
             mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+            if path.suffix == ".svg":
+                mime = "image/svg+xml"
             self.respond(200, data, mime + "; charset=utf-8")
 
         def do_POST(self):
@@ -607,6 +1054,13 @@ def make_handler(manager, token):
                     raise Invalid("Enter a valid request.")
                 if self.path == "/api/add":
                     return self.reply_json(200, {"added": manager.add(payload)})
+                if self.path == "/api/media/probe":
+                    return self.reply_json(200, {"media": manager.probe(payload)})
+                if self.path == "/api/media/add":
+                    return self.reply_json(200, {"added": manager.add_media(payload)})
+                if self.path == "/api/tools":
+                    manager.tools(payload)
+                    return self.reply_json(200, {"ok": True})
                 if self.path == "/api/settings":
                     manager.configure(payload)
                 elif self.path == "/api/action":
@@ -620,17 +1074,35 @@ def make_handler(manager, token):
                 return self.reply_json(500, {"error": "Rah could not write to its download or profile folder."})
             self.reply_json(200, {"ok": True})
 
+    Handler.token = token
     return Handler
 
 
 @contextlib.contextmanager
-def local_session(profile, destination, port):
+def published_endpoint(profile, port, token, desktop):
+    """Tell the browser helper (native messaging host) where this Rah instance listens."""
+    path = profile / "endpoint.json"
+    body = json.dumps({"port": port, "token": token, "pid": os.getpid(), "version": VERSION, "desktop": desktop}).encode()
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "wb") as file:
+        file.write(body)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError, ValueError):
+            if json.loads(path.read_text()).get("pid") == os.getpid():
+                path.unlink()
+
+
+@contextlib.contextmanager
+def local_session(profile, destination, port, desktop=False):
     with contextlib.closing(Manager(profile, destination)) as manager:
         handler = make_handler(manager, secrets.token_urlsafe(32))
         with ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
             server.daemon_threads = False  # Finish pending requests before closing the manager.
             address = f"http://127.0.0.1:{server.server_port}/"
-            yield manager, server, address
+            with published_endpoint(profile, server.server_port, handler.token, desktop):
+                yield manager, server, address
 
 
 def main():
@@ -648,11 +1120,11 @@ def main():
         parser.error("--port must be between 0 and 65535")
 
     profile = args.profile.expanduser().resolve()
-    session = local_session(profile, args.directory.expanduser().resolve(), args.port or 0)
-    desktop_mode = args.desktop or (
+    desktop_mode = bool(args.desktop or (
         not (args.browser or args.no_browser or args.port is not None)
         and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-    )
+    ))
+    session = local_session(profile, args.directory.expanduser().resolve(), args.port or 0, desktop_mode)
     try:
         if desktop_mode:
             try:

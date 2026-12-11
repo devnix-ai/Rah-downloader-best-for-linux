@@ -12,6 +12,16 @@ when upgrading from an earlier version.
 Rah stores its queue and settings under XDG_STATE_HOME/rah
 (default: ~/.local/state/rah). Its default destination is ~/Downloads/Rah.
 
-To load the optional Chromium extension, open chrome://extensions,
-turn on Developer mode, select Load unpacked, and choose
-/usr/share/rah-download-manager/extension.
+Browser integration
+-------------------
+Google Chrome and Chromium install the Rah extension automatically the next
+time they start (/usr/share/google-chrome/extensions and
+/usr/share/chromium/extensions). If you removed it, load it again from
+chrome://extensions with Developer mode and "Load unpacked", choosing
+/usr/share/rah-download-manager/chrome/unpacked.
+
+Firefox installs the add-on automatically only when the package contains a
+copy signed by Mozilla. See FIREFOX-SIGNING.md in this folder.
+
+Video downloads use yt-dlp and ffmpeg. Install yt-dlp from Rah's Settings
+window; Rah keeps its own up-to-date copy in its profile folder.

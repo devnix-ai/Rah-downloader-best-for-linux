@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Download video — Rah</title>
+  <link rel="stylesheet" href="ui.css">
+  <script src="common.js" defer></script>
+  <script src="media.js" defer></script>
+  <script src="chooser.js" defer></script>
+</head>
+<body>
+  <header class="bar"><img src="icons/icon-48.png" alt=""><h1>Download video<small>Rah Download Manager</small></h1></header>
+  <main>
+    <div class="media-head">
+      <img id="thumb" alt="" hidden>
+      <div><strong id="title">Video</strong><small id="meta"></small></div>
+    </div>
+    <p id="status" class="muted" role="status"><span class="spinner"></span>Reading the page and its qualities…</p>
+    <div class="options" id="options" hidden></div>
+    <p class="notice" id="notice" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" id="direct" hidden>Download the file directly</button>
+      <button type="button" id="close">Close</button>
+      <button type="button" class="primary" id="download" disabled>Download</button>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,10 +1,58 @@
 {
   "manifest_version": 3,
-  "name": "Rah Video Links",
-  "description": "Find direct video, HLS and DASH links on a page you choose.",
-  "version": "0.1.0",
-  "permissions": ["activeTab", "scripting", "storage", "webRequest", "clipboardWrite"],
-  "optional_host_permissions": ["http://*/*", "https://*/*"],
-  "background": {"service_worker": "worker.js"},
-  "action": {"default_title": "Find video links", "default_popup": "popup.html"}
+  "name": "Rah Download Manager",
+  "description": "Send browser downloads, links and videos to Rah Download Manager, with quality choice.",
+  "version": "0.4.1",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9g909hrGTPQQ2Yik8d91rWHa44rKyteiWEWT+u2umrlbW4cds9lf3BN5oOgLo563pLMw+A3NIkPouSuFZ9eHWAwrCMP7PlFY1znLrr8pG8uI3rTxMNDOLyExfkGBTAREQeqhtlCHD2Z1Pr74W/DBzkE+pcfIzLnk8EnaOEZ7GINS8AyH3q1TVSpOpbScJv78X4Wg/paXLHRS8AmFGJUobB6/M0AmEkcv+0zKTa71EdBohSzgRwaagCpr/W03alpSawIjmcLcmPibR6vscp0dcmAx8kEr3KMkrjf+EPzFLyOeYk0QRi8HgSZ9QSo0PZdjwrFFaWLZOe4jzEaxDrfuxwIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "downloads",
+    "contextMenus",
+    "nativeMessaging",
+    "cookies",
+    "storage",
+    "tabs",
+    "webRequest",
+    "notifications"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Rah Download Manager",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  }
 }

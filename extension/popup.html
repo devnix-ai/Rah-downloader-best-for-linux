@@ -2,23 +2,46 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Rah Video Links</title>
-  <link rel="stylesheet" href="popup.css">
-  <script src="media.js" defer></script>
+  <title>Rah</title>
+  <link rel="stylesheet" href="ui.css">
+  <style>
+    body { width: 360px; }
+    .state { display: flex; align-items: center; gap: .45rem; font-size: .85rem; margin: 0 0 .8rem; }
+    .dot { width: .6rem; height: .6rem; border-radius: 50%; background: var(--muted); flex: none; }
+    .dot[data-on=true] { background: var(--accent); }
+    .dot[data-on=false] { background: var(--bad); }
+    .switch { display: flex; justify-content: space-between; align-items: center; gap: .6rem; padding: .6rem .7rem; border: 1px solid var(--edge); border-radius: .6rem; background: var(--surface); }
+    .switch small { display: block; color: var(--muted); font-size: .78rem; }
+    .stack { display: grid; gap: .45rem; margin-top: .8rem; }
+    .stack button { text-align: left; }
+    h2 { font-size: .82rem; color: var(--muted); margin: 1rem 0 .4rem; font-weight: 600; }
+    ul { list-style: none; margin: 0; padding: 0; border: 1px solid var(--edge); border-radius: .6rem; max-height: 11rem; overflow: auto; }
+    li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; align-items: center; padding: .45rem .6rem; border-top: 1px solid var(--edge); }
+    li:first-child { border-top: 0; }
+    li strong, li small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    li strong { color: var(--accent); font-size: .8rem; }
+    li small { color: var(--muted); font-size: .78rem; }
+    li button { padding: .25rem .55rem; font-size: .8rem; }
+    .links { display: flex; justify-content: space-between; margin-top: .9rem; font-size: .8rem; }
+    .links button { border: 0; background: none; padding: 0; color: var(--muted); text-decoration: underline; }
+  </style>
+  <script src="common.js" defer></script>
   <script src="popup.js" defer></script>
 </head>
 <body>
+  <header class="bar"><img src="icons/icon-48.png" alt=""><h1>Rah<small>Download Manager</small></h1></header>
   <main>
-    <h1>Video links</h1>
-    <p id="status" role="status">Scanning this tab…</p>
-    <div class="actions">
-      <button id="scan">Rescan page</button>
-      <button id="watch">Watch requests</button>
-      <button id="copy" disabled>Copy all</button>
+    <p class="state"><span class="dot" id="dot"></span><span id="state">Checking Rah…</span></p>
+    <label class="switch"><span>Take over browser downloads<small>Files you download open in Rah</small></span><input type="checkbox" id="capture"></label>
+    <div class="stack">
+      <button type="button" id="video">▶ Download video from this page…</button>
+      <button type="button" id="all">⇣ Download all links on this page…</button>
+      <button type="button" id="skip">Let the next download go to the browser</button>
     </div>
-    <p class="help">Watch requests detects links as the player makes requests on this tab for up to 10 minutes.</p>
-    <ul id="results"></ul>
+    <h2 id="found-title" hidden>Media found on this page</h2>
+    <ul id="found" hidden></ul>
+    <p class="notice" id="notice" role="status" hidden></p>
+    <div class="links"><button type="button" id="open">Open Rah</button><button type="button" id="options">Settings</button></div>
   </main>
 </body>
 </html>

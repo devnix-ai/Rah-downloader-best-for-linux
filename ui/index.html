@@ -5,13 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="rah-token" content="{{LOCAL_TOKEN}}">
   <title>Rah Download Manager</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
   <header class="top">
-    <div class="brand"><span class="mark" aria-hidden="true">↓</span><div>Rah <span class="brand-secondary">Download Manager</span></div></div>
-    <div class="top-actions"><button id="settings-button">Settings</button><button class="primary" id="add-button">＋ Add links</button></div>
+    <div class="brand"><img class="mark" src="/icon.svg" alt="" aria-hidden="true"><div>Rah <span class="brand-secondary">Download Manager</span></div></div>
+    <div class="top-actions"><button id="settings-button">Settings</button><button id="video-button">▶ Download video</button><button class="primary" id="add-button">＋ Add links</button></div>
   </header>
   <main>
     <aside aria-label="Download filters">
@@ -49,6 +50,7 @@
   <dialog id="add-dialog">
     <form id="add-form">
       <h2>Add links</h2>
+      <p class="hint" id="add-hint" hidden></p>
       <label>HTTP or HTTPS URLs <textarea id="urls" rows="6" required autofocus placeholder="Paste one link per line"></textarea></label>
       <label>Start at <input type="datetime-local" id="scheduled"></label>
       <label>SHA-256 <input id="checksum" placeholder="Optional, for one file" maxlength="64"></label>
@@ -64,8 +66,30 @@
       <label>Connections per file <input id="connections" type="number" min="1" max="8" required></label>
       <label>Combined speed limit (KiB/s) <input id="rate" type="number" min="0" max="1048576" required></label>
       <p class="support">Use 0 for unlimited, or 16 and above for a speed limit.</p>
+      <label class="check"><input type="checkbox" id="clipboard"> Offer download links I copy to the clipboard</label>
+      <section class="tools" aria-labelledby="tools-heading">
+        <h3 id="tools-heading">Video downloads</h3>
+        <p class="tool-line"><span>yt-dlp</span><strong id="tool-ytdlp">Checking…</strong><button type="button" id="install-ytdlp">Install</button></p>
+        <p class="tool-line"><span>Deno</span><strong id="tool-deno">Checking…</strong></p>
+        <p class="tool-line"><span>ffmpeg</span><strong id="tool-ffmpeg">Checking…</strong></p>
+        <p class="notice" id="tool-error" role="status" hidden></p>
+        <p class="support" id="tool-help">yt-dlp reads video pages and their qualities, and needs Deno for YouTube. The button installs or updates both. ffmpeg joins video and audio and converts to MP3.</p>
+      </section>
       <p class="notice" role="status" hidden></p>
       <div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary">Save settings</button></div>
+    </form>
+  </dialog>
+  <dialog id="video-dialog">
+    <form id="video-form">
+      <h2>Download a video</h2>
+      <label>Video page address <input id="video-url" type="url" required placeholder="Paste the address of the page with the video"></label>
+      <div class="dialog-actions start"><button type="button" id="video-find">Find qualities</button></div>
+      <div id="video-result" hidden>
+        <div class="media-head"><img id="video-thumb" alt="" hidden><div><strong id="video-title"></strong><small id="video-meta"></small></div></div>
+        <fieldset id="video-options"><legend>Quality</legend></fieldset>
+      </div>
+      <p class="notice" role="status" hidden></p>
+      <div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary" id="video-submit" disabled>Download</button></div>
     </form>
   </dialog>
   <dialog id="refresh-dialog">

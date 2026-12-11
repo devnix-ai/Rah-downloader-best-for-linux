@@ -2,6 +2,7 @@
 
 import contextlib
 import hashlib
+import json
 import os
 import signal
 import threading
@@ -10,12 +11,28 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
-from gi.repository import Gio, GLib, Gtk, WebKit2
+from gi.repository import Gdk, Gio, GLib, Gtk, WebKit2
 
 
 APP_ID = "org.rahdownloadmanager.Rah"
 APP_NAME = "Rah Download Manager"
-APP_ICON = "folder-download"
+APP_ICON = "rah-download-manager"
+FALLBACK_ICON = "folder-download"
+SOURCE_ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui", "icon.svg")
+
+
+def use_app_icon():
+    """Use the installed theme icon, or the bundled SVG when running from source."""
+    global APP_ICON
+    theme = Gtk.IconTheme.get_default()
+    if theme is not None and theme.has_icon(APP_ICON):
+        Gtk.Window.set_default_icon_name(APP_ICON)
+        return
+    try:
+        Gtk.Window.set_default_icon_from_file(SOURCE_ICON)
+    except GLib.Error:
+        APP_ICON = FALLBACK_ICON
+        Gtk.Window.set_default_icon_name(APP_ICON)
 
 
 def show_error(message, detail, parent=None):
@@ -23,7 +40,6 @@ def show_error(message, detail, parent=None):
         transient_for=parent, modal=True, message_type=Gtk.MessageType.ERROR,
         buttons=Gtk.ButtonsType.CLOSE, text=message,
     )
-    dialog.set_icon_name(APP_ICON)
     dialog.format_secondary_text(detail)
     dialog.run()
     dialog.destroy()
@@ -38,6 +54,33 @@ def keep_navigation_local(_view, decision, kind, address):
         return False
     decision.ignore()
     return True
+
+
+def run_script(view, code):
+    if hasattr(view, "evaluate_javascript"):
+        view.evaluate_javascript(code, -1, None, None, None, None, None)
+    else:
+        view.run_javascript(code, None, None, None)
+
+
+def watch_clipboard(window, view, manager):
+    """Offer copied download links, like IDM's clipboard monitoring."""
+    from rah import is_download_link
+
+    clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+    seen = {"text": None}
+
+    def received(_clipboard, text, offer):
+        text = (text or "").strip()
+        if text == seen["text"]:
+            return
+        seen["text"] = text
+        if offer and manager.settings.get("clipboard", True) and is_download_link(text):
+            window.present()
+            run_script(view, f"window.rahOffer && window.rahOffer({json.dumps(text)})")
+
+    clipboard.request_text(received, False)  # Ignore whatever was copied before Rah started.
+    clipboard.connect("owner-change", lambda board, _event: board.request_text(received, True))
 
 
 def confirm_close(window, _event, manager):
@@ -66,6 +109,7 @@ def run_desktop(session, profile_key):
     GLib.set_application_name(APP_NAME)
     if not Gtk.init_check()[0]:
         raise OSError("Could not open a graphical display. Use --no-browser to run from a terminal.")
+    use_app_icon()
 
     app_id = APP_ID
     if profile_key is not None:
@@ -94,7 +138,6 @@ def run_desktop(session, profile_key):
 
             window = Gtk.ApplicationWindow(application=application, title=APP_NAME)
             window.set_default_size(1100, 700)
-            window.set_icon_name(APP_ICON)
             window.connect("delete-event", confirm_close, manager)
 
             view = WebKit2.WebView.new_with_context(WebKit2.WebContext.new_ephemeral())
@@ -102,6 +145,7 @@ def run_desktop(session, profile_key):
             window.add(view)
             window.show_all()
             view.load_uri(address)
+            watch_clipboard(window, view, manager)
 
         def quit_from_signal():
             app.quit()
