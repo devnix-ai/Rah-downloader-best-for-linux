@@ -353,6 +353,30 @@ class DownloadTests(unittest.TestCase):
             else:
                 os.environ["XDG_CONFIG_HOME"] = previous
 
+    def test_dates_and_changing_the_save_folder(self):
+        base = {"parallel": 2, "connections": 4, "rate": 0}
+        self.manager.add({"urls": self.base + "/single", "paused": True})
+        first = self.manager.snapshot()["jobs"][0]
+        self.assertTrue(first["created"] and "tried" not in first and "finished" not in first)
+        elsewhere = self.root / "elsewhere" / "new"
+        with self.assertRaises(ValueError):
+            self.manager.configure({**base, "destination": "relative/folder"})
+        self.manager.configure({**base, "destination": str(elsewhere)})
+        self.assertEqual(self.manager.snapshot()["destination"], str(elsewhere.resolve()))
+        self.manager.add({"urls": self.base + "/multi"})
+        self.manager.command({"action": "start", "ids": [first["id"]]})
+        jobs = self.wait_for(lambda jobs: all(job["status"] == "complete" for job in jobs))
+        paths = {job["id"]: Path(job["path"]).parent for job in jobs}
+        # The paused download keeps the folder it was added with; the new one uses the new folder.
+        self.assertEqual(paths.pop(first["id"]), self.downloads)
+        self.assertEqual(list(paths.values()), [elsewhere.resolve()])
+        for job in jobs:
+            self.assertGreaterEqual(job["tried"], job["created"])
+            self.assertGreaterEqual(job["finished"], job["tried"])
+        self.manager.close()
+        self.manager = Manager(self.profile)  # Restart without --directory: the saved folder is used.
+        self.assertEqual(self.manager.snapshot()["destination"], str(elsewhere.resolve()))
+
 
 if __name__ == "__main__":
     unittest.main()

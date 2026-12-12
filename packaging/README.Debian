@@ -5,12 +5,14 @@ provides the rah-download-manager command. On a graphical desktop it opens
 Rah in a dedicated window. Use --browser for the default browser or
 --no-browser to print the local URL and open it manually.
 
-Minimize the window to keep transfers and scheduled downloads running.
+Closing the window keeps Rah running (minimized in the panel or in the
+system tray, as chosen in Settings). Quit with Ctrl+Q or from the tray.
 Quitting Rah saves the queue. Existing downloads and settings are used
 when upgrading from an earlier version.
 
 Rah stores its queue and settings under XDG_STATE_HOME/rah
-(default: ~/.local/state/rah). Its default destination is ~/Downloads/Rah.
+(default: ~/.local/state/rah). Its default destination is ~/Downloads/Rah;
+change it in Settings.
 
 Browser integration
 -------------------

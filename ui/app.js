@@ -12,6 +12,13 @@ let activeFilter = "all";
 let state = {jobs: [], settings: {}, destination: "", tools: {}};
 let probed = null;
 let visible = [];
+const SORT_KEY = "rah-sort";
+const DESCENDING_FIRST = new Set(["created", "tried", "finished", "speed", "progress"]);
+let sort = {key: "created", descending: true};  // Newest added first.
+try {
+  const saved = JSON.parse(localStorage.getItem(SORT_KEY));
+  if (saved && typeof saved.key === "string" && typeof saved.descending === "boolean") sort = saved;
+} catch {}
 let pollBusy = false;
 let refreshingId;
 
@@ -61,7 +68,52 @@ function newRow(job) {
   progressCell.append(bar, amount);
   const speed = row.insertCell();
   speed.className = "speed";
-  return {row, checkbox, name, detail, status, bar, amount, speed};
+  const dates = ["created", "tried", "finished"].map(() => {
+    const cell = row.insertCell();
+    cell.className = "when";
+    return cell;
+  });
+  return {row, checkbox, name, detail, status, bar, amount, speed, dates};
+}
+
+const dayFormat = new Intl.DateTimeFormat(undefined, {day: "numeric", month: "short"});
+const yearFormat = new Intl.DateTimeFormat(undefined, {day: "numeric", month: "short", year: "numeric"});
+const timeFormat = new Intl.DateTimeFormat(undefined, {hour: "2-digit", minute: "2-digit"});
+const fullFormat = new Intl.DateTimeFormat(undefined, {dateStyle: "full", timeStyle: "short"});
+
+function shortDate(seconds) {
+  if (!seconds) return "—";
+  const date = new Date(seconds * 1000);
+  const now = new Date();
+  if (date.toDateString() === now.toDateString()) return `Today ${timeFormat.format(date)}`;
+  if (date.getFullYear() === now.getFullYear()) return `${dayFormat.format(date)}, ${timeFormat.format(date)}`;
+  return yearFormat.format(date);
+}
+
+const statusOrder = ["downloading", "pausing", "queued", "paused", "failed", "complete"];
+
+function sortValue(job, key) {
+  if (key === "name") return job.name.toLocaleLowerCase();
+  if (key === "status") return statusOrder.indexOf(job.status);
+  if (key === "progress") return job.status === "complete" ? 1 : job.total ? job.done / job.total : 0;
+  if (key === "speed") return job.speed || 0;
+  return job[key] || 0;
+}
+
+function compareJobs(a, b) {
+  const first = sortValue(a, sort.key), second = sortValue(b, sort.key);
+  const dated = ["created", "tried", "finished"].includes(sort.key);
+  if (dated && !first !== !second) return first ? -1 : 1;  // Never-tried and unfinished go last.
+  let order = typeof first === "string" ? first.localeCompare(second, undefined, {numeric: true}) : first - second;
+  if (sort.descending) order = -order;
+  return order || (b.created || 0) - (a.created || 0);
+}
+
+function renderSortHeaders() {
+  for (const header of document.querySelectorAll("th[data-sort]")) {
+    if (header.dataset.sort === sort.key) header.setAttribute("aria-sort", sort.descending ? "descending" : "ascending");
+    else header.removeAttribute("aria-sort");
+  }
 }
 
 function renderRow(node, job) {
@@ -83,6 +135,12 @@ function renderRow(node, job) {
   else node.bar.value = job.status === "complete" ? node.bar.max : job.done;
   node.amount.textContent = job.total ? `${humanSize(job.done)} / ${humanSize(job.total)}` : humanSize(job.done);
   node.speed.textContent = job.speed ? `${humanSize(job.speed)}/s` : "—";
+  ["created", "tried", "finished"].forEach((key, index) => {
+    const cell = node.dates[index];
+    const text = shortDate(job[key]);
+    if (cell.textContent !== text) cell.textContent = text;
+    cell.title = job[key] ? fullFormat.format(new Date(job[key] * 1000)) : "";
+  });
 }
 
 function updateControls() {
@@ -107,6 +165,7 @@ function render() {
     (!category || category === job.category) &&
     (!search || `${job.name} ${job.host}`.toLowerCase().includes(search))
   ));
+  visible.sort(compareJobs);
   const ids = new Set(visible.map(job => job.id));
   for (const [id, node] of rowNodes) {
     if (!ids.has(id)) {
@@ -115,14 +174,14 @@ function render() {
       selected.delete(id);
     }
   }
-  for (const job of visible) {
-    if (!rowNodes.has(job.id)) {
-      const node = newRow(job);
-      rowNodes.set(job.id, node);
-      byId("rows").append(node.row);
-    }
-    renderRow(rowNodes.get(job.id), job);
-  }
+  const body = byId("rows");
+  visible.forEach((job, index) => {
+    if (!rowNodes.has(job.id)) rowNodes.set(job.id, newRow(job));
+    const node = rowNodes.get(job.id);
+    if (body.children[index] !== node.row) body.insertBefore(node.row, body.children[index] || null);
+    renderRow(node, job);
+  });
+  renderSortHeaders();
   for (const button of byId("status-filters").querySelectorAll("button")) {
     const filter = button.dataset.filter;
     button.setAttribute("aria-pressed", String(filter === activeFilter));
@@ -247,7 +306,7 @@ async function reload() {
 
 function openDialog(id) {
   const dialog = byId(id);
-  show("", dialog.querySelector(".notice"));
+  dialog.querySelectorAll(".notice").forEach(notice => show("", notice));
   dialog.showModal();
 }
 
@@ -262,7 +321,7 @@ async function submit(event, path, payload, afterSuccess = () => {}) {
     afterSuccess();
     await reload();
   } catch (error) {
-    show(error.message, form.querySelector(".notice"));
+    show(error.message, form.querySelector(":scope > .notice"));
   } finally {
     submitButton.disabled = false;
   }
@@ -308,7 +367,26 @@ byId("install-ytdlp").addEventListener("click", async () => {
     show(error.message, byId("tool-error"));
   }
 });
+for (const header of document.querySelectorAll("th[data-sort]")) {
+  header.querySelector("button").addEventListener("click", () => {
+    const key = header.dataset.sort;
+    sort = key === sort.key ? {key, descending: !sort.descending} : {key, descending: DESCENDING_FIRST.has(key)};
+    try {
+      localStorage.setItem(SORT_KEY, JSON.stringify(sort));
+    } catch {}
+    render();
+  });
+}
+byId("choose-folder").addEventListener("click", async () => {
+  try {
+    const {folder} = await request("/api/choose-folder", {});
+    if (folder) byId("destination-input").value = folder;
+  } catch (error) {
+    show(error.message, byId("settings-form").querySelector(":scope > .notice"));
+  }
+});
 byId("settings-button").addEventListener("click", () => {
+  byId("destination-input").value = state.destination;
   for (const key of ["parallel", "connections", "rate"]) byId(key).value = state.settings[key] ?? "";
   byId("clipboard").checked = state.settings.clipboard !== false;
   byId("on-close").value = state.settings.on_close || "minimize";
@@ -332,6 +410,7 @@ byId("settings-form").addEventListener("submit", event => submit(event, "/api/se
   parallel: byId("parallel").valueAsNumber, connections: byId("connections").valueAsNumber,
   rate: byId("rate").valueAsNumber, clipboard: byId("clipboard").checked,
   on_close: byId("on-close").value, autostart: byId("autostart").checked,
+  destination: byId("destination-input").value.trim(),
 }));
 byId("refresh-form").addEventListener("submit", event => submit(event, "/api/action", {
   action: "refresh", ids: [refreshingId], url: byId("replacement").value.trim(),

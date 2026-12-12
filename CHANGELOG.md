@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.3
+
+- New **Added**, **Last tried** and **Finished** columns. Hover a date to see it in full.
+- Click any column heading to sort by it; click again to reverse. The list starts with the newest downloads first, and Rah remembers your choice.
+- Choose the save folder in **Settings**, by typing a path or with **Choose…**. New downloads go there; downloads that already started finish in their own folder. `--directory` still overrides it for one session.
+- Fixed: an error in Settings disappeared after a second.
+
 ## 0.4.2
 
 - Closing the window keeps Rah running. Choose in Settings: minimized in the panel (default), hidden in the system tray, or quit.
