@@ -12,13 +12,87 @@ let activeFilter = "all";
 let state = {jobs: [], settings: {}, destination: "", tools: {}};
 let probed = null;
 let visible = [];
-const SORT_KEY = "rah-sort";
 const DESCENDING_FIRST = new Set(["created", "tried", "finished", "speed", "progress"]);
+const MIN_WIDTH = {name: 140, status: 80, progress: 110, speed: 64, created: 76, tried: 76, finished: 76};
 let sort = {key: "created", descending: true};  // Newest added first.
-try {
-  const saved = JSON.parse(localStorage.getItem(SORT_KEY));
-  if (saved && typeof saved.key === "string" && typeof saved.descending === "boolean") sort = saved;
-} catch {}
+let viewLoaded = false;  // The saved sort order and column widths come with the first state.
+
+function saveView(view) {
+  request("/api/view", view).catch(error => show(error.message));
+}
+
+function columnHeaders() {
+  return [...document.querySelectorAll("th[data-sort]")];
+}
+
+/* Fixed pixel widths for every column; the File column takes any space left over. */
+function applyWidths(widths) {
+  const table = byId("rows").closest("table");
+  if (!widths) {
+    columnHeaders().forEach(header => (header.style.width = ""));
+    table.style.width = table.style.minWidth = "";
+    return;
+  }
+  const values = columnHeaders().map(header => {
+    const key = header.dataset.sort;
+    return [header, Math.max(MIN_WIDTH[key] || 60, Math.round(widths[key] || header.offsetWidth))];
+  });
+  const fixed = document.querySelector("th.select").offsetWidth;
+  let total = fixed + values.reduce((sum, [, width]) => sum + width, 0);
+  const room = table.parentElement.clientWidth - total;
+  if (room > 0) {
+    values.find(([header]) => header.dataset.sort === "name")[1] += room;
+    total += room;
+  }
+  for (const [header, width] of values) header.style.width = `${width}px`;
+  table.style.minWidth = "0";
+  table.style.width = `${total}px`;
+}
+
+function currentWidths() {
+  return Object.fromEntries(columnHeaders().map(header => [header.dataset.sort, Math.round(header.offsetWidth)]));
+}
+
+function startResize(header, handle) {
+  let startX = 0, startWidth = 0, widths = null, moved = false;
+  const move = event => {
+    if (!moved && Math.abs(event.clientX - startX) < 3) return;
+    moved = true;
+    widths[header.dataset.sort] = startWidth + event.clientX - startX;
+    applyWidths(widths);
+  };
+  handle.addEventListener("pointerdown", event => {
+    event.preventDefault();
+    widths = currentWidths();
+    moved = false;
+    startX = event.clientX;
+    startWidth = header.offsetWidth;
+    handle.setPointerCapture(event.pointerId);
+    handle.addEventListener("pointermove", move);
+    document.body.classList.add("resizing");
+  });
+  const finish = () => {
+    if (!widths) return;
+    handle.removeEventListener("pointermove", move);
+    document.body.classList.remove("resizing");
+    widths = null;
+    if (moved) saveView({columns: currentWidths()});
+  };
+  handle.addEventListener("pointerup", finish);
+  handle.addEventListener("pointercancel", finish);
+  handle.addEventListener("keydown", event => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const sizes = currentWidths();
+    sizes[header.dataset.sort] += event.key === "ArrowRight" ? 16 : -16;
+    applyWidths(sizes);
+    saveView({columns: currentWidths()});
+  });
+  handle.addEventListener("dblclick", () => {
+    applyWidths(null);  // Back to the standard layout.
+    saveView({columns: {}});
+  });
+}
 let pollBusy = false;
 let refreshingId;
 
@@ -291,6 +365,12 @@ async function reload() {
   pollBusy = true;
   try {
     state = await request("/api/state");
+    if (!viewLoaded) {
+      viewLoaded = true;
+      const view = state.settings.view || {};
+      if (view.sort) sort = view.sort;
+      if (view.columns) applyWidths(view.columns);
+    }
     if (byId("notice").dataset.offline === "true") {
       delete byId("notice").dataset.offline;
       show("");
@@ -371,11 +451,18 @@ for (const header of document.querySelectorAll("th[data-sort]")) {
   header.querySelector("button").addEventListener("click", () => {
     const key = header.dataset.sort;
     sort = key === sort.key ? {key, descending: !sort.descending} : {key, descending: DESCENDING_FIRST.has(key)};
-    try {
-      localStorage.setItem(SORT_KEY, JSON.stringify(sort));
-    } catch {}
+    saveView({sort});
     render();
   });
+  const handle = document.createElement("span");
+  handle.className = "resizer";
+  handle.tabIndex = 0;
+  handle.setAttribute("role", "separator");
+  handle.setAttribute("aria-orientation", "vertical");
+  handle.setAttribute("aria-label", `Resize the ${header.textContent.trim()} column (arrow keys; double-click to reset)`);
+  handle.title = "Drag to resize · double-click to reset";
+  header.append(handle);
+  startResize(header, handle);
 }
 byId("choose-folder").addEventListener("click", async () => {
   try {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.4
+
+- Resize any column: drag the line at the right edge of its heading, or focus it and use the arrow keys. Double-click the line to go back to the standard layout.
+- Rah now keeps the sort order and column widths in its own settings, so they survive restarts in the desktop window too (0.4.3 forgot the sort order after a restart).
+
 ## 0.4.3
 
 - New **Added**, **Last tried** and **Finished** columns. Hover a date to see it in full.

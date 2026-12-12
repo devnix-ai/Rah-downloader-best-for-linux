@@ -31,7 +31,7 @@ from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 CHUNK = 64 * 1024
 MIN_SEGMENT = 2 * 1024 * 1024
 BODY_LIMIT = 4 * 1024 * 1024
@@ -408,6 +408,32 @@ class Manager:
                 "jobs": jobs, "settings": dict(self.settings), "destination": str(self.destination),
                 "tools": dict(self.tool_info), "version": VERSION, "autostart": autostart_enabled(),
             }
+
+    VIEW_COLUMNS = {"name", "status", "progress", "speed", "created", "tried", "finished"}
+
+    def save_view(self, values):
+        """Remember how the list looks: sort order and column widths (survives restarts)."""
+        sort = values.get("sort")
+        columns = values.get("columns")
+        view = dict(self.settings.get("view") or {})
+        if sort is not None:
+            if (not isinstance(sort, dict) or sort.get("key") not in self.VIEW_COLUMNS
+                    or not isinstance(sort.get("descending"), bool)):
+                raise Invalid("Invalid sort order.")
+            view["sort"] = {"key": sort["key"], "descending": sort["descending"]}
+        if columns is not None:
+            if not isinstance(columns, dict) or any(
+                key not in self.VIEW_COLUMNS or type(width) is not int or not 40 <= width <= 4000
+                for key, width in columns.items()
+            ):
+                raise Invalid("Invalid column widths.")
+            if columns:
+                view["columns"] = dict(columns)
+            else:
+                view.pop("columns", None)
+        with self.lock:
+            self.settings["view"] = view
+            self.save()
 
     def configure(self, values):
         rules = {"parallel": (1, 8), "connections": (1, 8), "rate": (0, 1024 * 1024)}
@@ -1153,6 +1179,9 @@ def make_handler(manager, token):
                     return self.reply_json(200, {"folder": manager.choose_folder()})
                 if self.path == "/api/tools":
                     manager.tools(payload)
+                    return self.reply_json(200, {"ok": True})
+                if self.path == "/api/view":
+                    manager.save_view(payload)
                     return self.reply_json(200, {"ok": True})
                 if self.path == "/api/settings":
                     manager.configure(payload)
