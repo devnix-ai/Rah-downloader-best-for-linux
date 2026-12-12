@@ -42,7 +42,14 @@ th.col-status { width: 6.6rem; }
 th.col-speed { width: 5.8rem; }
 th.col-progress { width: 11rem; }
 th.col-created, th.col-tried, th.col-finished { width: 7rem; }
+th[data-sort] { position: relative; overflow: hidden; }
+th .resizer { position: absolute; top: 0; right: 0; width: 9px; height: 100%; cursor: col-resize; touch-action: none; }
+th .resizer::after { content: ""; position: absolute; top: 25%; bottom: 25%; right: 3px; width: 2px; border-radius: 1px; background: var(--edge); }
+th .resizer:hover::after, th .resizer:focus-visible::after, body.resizing th .resizer::after { background: var(--accent); top: 0; bottom: 0; }
+th .resizer:focus-visible { outline: none; }
+body.resizing, body.resizing * { cursor: col-resize !important; user-select: none; }
 th .sort { all: unset; display: inline-flex; align-items: center; gap: .3rem; cursor: pointer; color: var(--muted); font: inherit; border-radius: .3rem; white-space: nowrap; }
+th .sort { max-width: calc(100% - .6rem); overflow: hidden; }
 th .sort:hover, th[aria-sort] .sort { color: var(--text); }
 th .sort:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 th .arrow { font-size: .7rem; color: var(--accent); min-width: .6rem; }

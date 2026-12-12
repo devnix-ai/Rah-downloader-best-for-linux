@@ -377,6 +377,20 @@ class DownloadTests(unittest.TestCase):
         self.manager = Manager(self.profile)  # Restart without --directory: the saved folder is used.
         self.assertEqual(self.manager.snapshot()["destination"], str(elsewhere.resolve()))
 
+    def test_list_layout_is_remembered(self):
+        self.manager.save_view({"sort": {"key": "finished", "descending": False}})
+        self.manager.save_view({"columns": {"name": 320, "speed": 90}})
+        with self.assertRaises(ValueError):
+            self.manager.save_view({"columns": {"name": 5}})
+        with self.assertRaises(ValueError):
+            self.manager.save_view({"sort": {"key": "password", "descending": True}})
+        self.manager.close()
+        self.manager = Manager(self.profile, self.downloads)
+        view = self.manager.snapshot()["settings"]["view"]
+        self.assertEqual(view, {"sort": {"key": "finished", "descending": False}, "columns": {"name": 320, "speed": 90}})
+        self.manager.save_view({"columns": {}})
+        self.assertNotIn("columns", self.manager.snapshot()["settings"]["view"])
+
 
 if __name__ == "__main__":
     unittest.main()
