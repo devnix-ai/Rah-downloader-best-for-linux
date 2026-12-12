@@ -256,9 +256,34 @@ def run_desktop(session, profile_key, start_hidden=False):
                 return
 
             window = Gtk.ApplicationWindow(application=application, title=APP_NAME)
-            window.set_default_size(1100, 700)
+            window.set_default_size(1280, 760)
             window.connect("delete-event", on_delete)
             state.update(window=window, manager=manager)
+
+            def pick_folder(current):
+                """Called from the web server thread: ask GTK, on its own thread, for a folder."""
+                answer = {}
+                done = threading.Event()
+
+                def ask():
+                    try:
+                        dialog = Gtk.FileChooserNative.new(
+                            "Choose where Rah saves downloads", window, Gtk.FileChooserAction.SELECT_FOLDER, "_Choose", "_Cancel",
+                        )
+                        if os.path.isdir(current):
+                            dialog.set_current_folder(current)
+                        if dialog.run() == Gtk.ResponseType.ACCEPT:
+                            answer["folder"] = dialog.get_filename() or ""
+                        dialog.destroy()
+                    finally:
+                        done.set()
+                    return GLib.SOURCE_REMOVE
+
+                GLib.idle_add(ask)
+                done.wait()
+                return answer.get("folder", "")
+
+            manager.folder_picker = pick_folder
             theme = Gtk.IconTheme.get_default()
             icon = APP_ICON if theme is not None and theme.has_icon(APP_ICON) else SOURCE_ICON
             state["tray"] = Tray(icon, toggle_window, show_window, quit_app)

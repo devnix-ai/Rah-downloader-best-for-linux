@@ -31,7 +31,7 @@ from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 CHUNK = 64 * 1024
 MIN_SEGMENT = 2 * 1024 * 1024
 BODY_LIMIT = 4 * 1024 * 1024
@@ -111,6 +111,24 @@ def clean_cookies(values) -> list:
 
 
 CLOSE_MODES = {"minimize", "tray", "quit"}
+DEFAULT_DESTINATION = Path.home() / "Downloads" / "Rah"
+
+
+def usable_folder(value) -> Path:
+    """A save folder the user picked: absolute, created if needed, and writable."""
+    if not isinstance(value, str) or not value.strip() or len(value) > 4096 or "\0" in value:
+        raise Invalid("Choose a folder to save downloads in.")
+    folder = Path(value.strip()).expanduser()
+    if not folder.is_absolute():
+        raise Invalid("Use a full folder path, for example /home/you/Downloads.")
+    folder = folder.resolve()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise Invalid(f"Rah could not create that folder ({error.strerror or 'error'}).") from error
+    if not folder.is_dir() or not os.access(folder, os.W_OK | os.X_OK):
+        raise Invalid("Rah cannot save files in that folder. Choose a folder you own.")
+    return folder
 
 
 def autostart_file() -> Path:
@@ -331,11 +349,11 @@ class SpeedLimiter:
 
 
 class Manager:
-    def __init__(self, path, destination):
+    def __init__(self, path, destination=None):
+        """destination=None uses the folder chosen in Settings (default ~/Downloads/Rah)."""
         self.path = path
-        self.destination = destination
+        self.folder_picker = None  # Set by the desktop window: opens a folder chooser.
         private_dir(path)
-        private_dir(destination)
         self.lockfile = (path / "lock").open("a")
         try:
             fcntl.flock(self.lockfile, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -350,6 +368,13 @@ class Manager:
         self.settings = self.state["settings"]
         self.settings.setdefault("clipboard", True)
         self.settings.setdefault("on_close", "minimize")
+        self.destination = destination
+        if destination is None:
+            try:
+                self.destination = usable_folder(self.settings.get("destination") or str(DEFAULT_DESTINATION))
+            except Invalid:
+                self.destination = DEFAULT_DESTINATION  # The saved folder is gone (an unplugged drive, say).
+        self.destination.mkdir(parents=True, exist_ok=True)
         self.tool_info = {"ytdlp": "", "deno": "", "ffmpeg": bool(shutil.which("ffmpeg")), "installing": False, "error": ""}
         self.active = {}
         self.lock = threading.RLock()
@@ -360,8 +385,12 @@ class Manager:
             if job["status"] in {"downloading", "pausing"}:
                 job["status"] = "queued" if job["status"] == "downloading" else "paused"
             job["speed"] = 0
+            job.setdefault("folder", str(self.destination))
             if job["status"] == "complete":
                 self.clean_parts(self.parts(job))
+                if "finished" not in job:
+                    with contextlib.suppress(OSError):
+                        job["finished"] = Path(job["path"]).stat().st_mtime
         self.dispatch = threading.Thread(target=self.loop, name="scheduler", daemon=True)
         self.dispatch.start()
         threading.Thread(target=self.check_tools, name="tools", daemon=True).start()
@@ -393,10 +422,17 @@ class Manager:
         autostart = values.get("autostart")
         if not isinstance(clipboard, bool) or on_close not in CLOSE_MODES or autostart not in (None, True, False):
             raise Invalid("Check the download settings.")
+        destination = self.destination
+        if values.get("destination") not in (None, str(self.destination)):
+            destination = usable_folder(values["destination"])
         if autostart is not None:
             set_autostart(autostart)
         with self.lock:
             self.settings.update(clipboard=clipboard, on_close=on_close)
+            if destination != self.destination:
+                # New downloads go here; unfinished ones finish in the folder they started in.
+                self.destination = destination
+                self.settings["destination"] = str(destination)
             self.settings.update({key: values[key] for key in rules})
             self.limiter.set_rate(self.settings["rate"] * 1024)
             self.save()
@@ -452,7 +488,7 @@ class Manager:
                     "name": response_name(url, {}), "path": "", "category": "Other",
                     "status": "paused" if paused else "queued", "error": "",
                     "scheduled": scheduled, "done": 0, "total": 0, "speed": 0,
-                    "checksum": checksum.lower(), "created": time.time(),
+                    "checksum": checksum.lower(), "created": time.time(), "folder": str(self.destination),
                 }
                 if extra := extras.get(url):
                     self.jobs[key]["headers"] = extra["headers"]
@@ -469,8 +505,12 @@ class Manager:
         suffix = Path(name).suffix.lower()
         return next((kind for kind, extensions in KINDS.items() if suffix in extensions), "Other")
 
+    def folder(self, job):
+        """The folder chosen when the download was added; partial files live there too."""
+        return Path(job.get("folder") or self.destination)
+
     def parts(self, job):
-        return self.destination / ".rah-parts" / job["id"]
+        return self.folder(job) / ".rah-parts" / job["id"]
 
     def command(self, values):
         ids = values.get("ids", [])
@@ -598,7 +638,7 @@ class Manager:
             raise Interrupted()
         name = Path(job["name"])
         for index in range(10_000):
-            target = self.destination / (str(name) if not index else f"{name.stem} ({index}){name.suffix}")
+            target = self.folder(job) / (str(name) if not index else f"{name.stem} ({index}){name.suffix}")
             if target.exists() and not source.samefile(target):
                 continue
             with self.lock:
@@ -622,7 +662,7 @@ class Manager:
             os.close(directory)
         with self.lock:
             job.pop("publish", None)
-            job.update(status="complete", error="", path=str(target), done=size, total=size, speed=0)
+            job.update(status="complete", error="", path=str(target), done=size, total=size, speed=0, finished=time.time())
             self.save()
         self.clean_parts(folder)
 
@@ -630,7 +670,7 @@ class Manager:
         folder = self.parts(job)
         if pending := job.get("publish"):
             source = folder / pending["source"]
-            target = self.destination / pending["target"]
+            target = self.folder(job) / pending["target"]
             if source.is_file() and target.is_file() and source.samefile(target):
                 self.complete(job, folder, target)
                 return
@@ -703,6 +743,8 @@ class Manager:
 
     def run(self, job, stop, connections):
         failure = ""
+        with self.lock:
+            job["tried"] = time.time()  # "Last tried": every start, resume or retry.
         try:
             if job.get("kind") == "media":
                 self.transfer_media(job, stop)
@@ -745,6 +787,12 @@ class Manager:
         }
         with self.lock:
             self.tool_info.update(info)
+
+    def choose_folder(self):
+        """Open the desktop's folder chooser (desktop window only). Returns the path or ""."""
+        if self.folder_picker is None:
+            raise Invalid("Type the folder path; the folder chooser works in Rah's own window.")
+        return self.folder_picker(str(self.destination)) or ""
 
     def tools(self, values):
         if values.get("action") != "install-ytdlp":
@@ -936,7 +984,7 @@ class Manager:
                 "name": name, "path": "", "category": "Audio" if audio or selector.startswith("bestaudio") else "Video",
                 "status": "paused" if values.get("paused") is True else "queued", "error": "",
                 "scheduled": scheduled, "done": 0, "total": 0, "speed": 0, "checksum": "",
-                "created": time.time(), "format": selector, "audio": audio, "quality": label,
+                "created": time.time(), "folder": str(self.destination), "format": selector, "audio": audio, "quality": label,
                 "headers": headers, "cookies": cookies,
             }
             self.save()
@@ -951,7 +999,7 @@ class Manager:
         private_dir(folder)
         arguments = [
             tool, "--no-playlist", "--newline", "--no-colors", "--progress", "--continue", "--no-mtime", "--no-simulate",
-            "-f", job["format"], "--paths", f"home:{self.destination}", "--paths", f"temp:{folder}",
+            "-f", job["format"], "--paths", f"home:{self.folder(job)}", "--paths", f"temp:{folder}",
             "-o", "%(title).150B.%(ext)s" if job.get("audio") or job["category"] == "Audio" else "%(title).150B%(height& - {}p|)s.%(ext)s",
             "--progress-template",
             "download:RAH|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s",
@@ -1002,7 +1050,7 @@ class Manager:
         size = target.stat().st_size
         with self.lock:
             job.update(status="complete", error="", path=str(target), name=target.name,
-                       category=self.category(target.name), done=size, total=size, speed=0)
+                       category=self.category(target.name), done=size, total=size, speed=0, finished=time.time())
             job.pop("cookies", None)
             self.save()
         shutil.rmtree(folder, ignore_errors=True)
@@ -1101,6 +1149,8 @@ def make_handler(manager, token):
                     return self.reply_json(200, {"media": manager.probe(payload)})
                 if self.path == "/api/media/add":
                     return self.reply_json(200, {"added": manager.add_media(payload)})
+                if self.path == "/api/choose-folder":
+                    return self.reply_json(200, {"folder": manager.choose_folder()})
                 if self.path == "/api/tools":
                     manager.tools(payload)
                     return self.reply_json(200, {"ok": True})
@@ -1151,7 +1201,8 @@ def local_session(profile, destination, port, desktop=False):
 def main():
     default_profile = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "rah"
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--directory", type=Path, default=Path.home() / "Downloads" / "Rah")
+    parser.add_argument("--directory", type=Path, default=None,
+                        help="Save to this folder for this session (default: the folder chosen in Settings)")
     parser.add_argument("--profile", type=Path, default=default_profile)
     parser.add_argument("--port", type=int, help="Local port (omit or use 0 for a free port)")
     modes = parser.add_mutually_exclusive_group()
@@ -1168,7 +1219,8 @@ def main():
         not (args.browser or args.no_browser or args.port is not None)
         and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
     ))
-    session = local_session(profile, args.directory.expanduser().resolve(), args.port or 0, desktop_mode)
+    directory = args.directory.expanduser().resolve() if args.directory else None
+    session = local_session(profile, directory, args.port or 0, desktop_mode)
     try:
         if desktop_mode:
             try:
