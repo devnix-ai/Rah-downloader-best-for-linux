@@ -4,10 +4,10 @@ Rah is a free download manager for Linux with a standalone desktop window, in th
 
 ## Install on Linux Mint
 
-Download `rah-download-manager_0.4.4-1_all.deb` from the project's **Releases** page. Open it with the package installer, or run this command from the folder containing the package.
+Download `rah-download-manager_0.4.5-1_all.deb` from the project's **Releases** page. Open it with the package installer, or run this command from the folder containing the package.
 
 ```bash
-sudo apt install ./rah-download-manager_0.4.4-1_all.deb
+sudo apt install ./rah-download-manager_0.4.5-1_all.deb
 ```
 
 Open **Rah Download Manager** from the applications menu or run `rah-download-manager` on your desktop. Closing the window keeps Rah running, minimized in the panel or hidden in the system tray (choose in **Settings**); quit with **Ctrl+Q** or from the tray icon. **Start Rah when I log in** in Settings starts it minimized at login. If you quit, the app saves the queue and picks it up when you reopen Rah. Scheduled jobs run while the app is open. If an earlier version is still running, close it before opening the desktop app.
@@ -26,6 +26,7 @@ python3 rah.py --directory "$HOME/Downloads/Cartoons" --no-browser
 
 - Open **Add links**, paste one HTTP or HTTPS link per line, and submit. Set a date and time to hold the download until then, or tick **Add without starting** to pause it. Scheduled jobs require Rah to be running.
 - Set concurrent downloads, maximum connections per file and the combined speed limit under **Settings**. Files large enough to split use multiple connections only when the server supports byte ranges and provides a strong ETag. Rah starts a new single transfer for servers that lack these facilities.
+- Click a download to select it (Ctrl+click and Shift+click for several). Double-click opens a finished file. Right-click for **Open file**, **Open file location**, **Redownload**, **Copy download link**, **Move file to Trash…**, **Properties** and the other actions. **Redownload** keeps a finished file that is still there and numbers the new one.
 - Select downloads to pause, resume, retry or remove them. Removal deletes the entry and its staged pieces. Finished files stay in the destination.
 - For an expired link, select a paused or failed download and choose **Replace link**. Rah reuses partial data when the same origin and path and a strong server validator confirm the same file. A new hostname, path or validator causes a fresh download. Playback links that rely on your signed-in session may require a new direct link from the site.
 - Add an optional SHA-256 checksum for a single file. Rah verifies the checksum before publishing the finished file.
@@ -74,13 +75,13 @@ Install `dpkg-deb` to build the Debian package from the repository root.
 sh packaging/build-deb.sh
 ```
 
-The build writes `rah-download-manager_0.4.4-1_all.deb` and `rah-firefox-0.4.4.zip` (for Mozilla signing) to the project folder. Pass an output directory to write them elsewhere.
+The build writes `rah-download-manager_0.4.5-1_all.deb` and `rah-firefox-0.4.5.zip` (for Mozilla signing) to the project folder. Pass an output directory to write them elsewhere.
 
 `packaging/keys/chrome-extension.pem` signs the Chrome extension and fixes its ID. Keep a backup: with a different key the extension gets a new ID and the browser helper stops trusting it.
 
 ## GitHub releases
 
-Publish the source files in the repository. Create a GitHub Release tagged `v0.4.4` from the corresponding commit, use the [changelog](CHANGELOG.md) for the release notes, and attach `rah-download-manager_0.4.4-1_all.deb` as a release asset.
+Publish the source files in the repository. Create a GitHub Release tagged `v0.4.5` from the corresponding commit, use the [changelog](CHANGELOG.md) for the release notes, and attach `rah-download-manager_0.4.5-1_all.deb` as a release asset.
 
 Rah is available under the [MIT License](LICENSE).
 

@@ -31,7 +31,7 @@ from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.4.4"
+VERSION = "0.4.5"
 CHUNK = 64 * 1024
 MIN_SEGMENT = 2 * 1024 * 1024
 BODY_LIMIT = 4 * 1024 * 1024
@@ -326,6 +326,44 @@ def inspect_file(url, connections, extra=None):
         }
 
 
+def desktop_command(command, wait=6) -> bool:
+    """Run a desktop helper on its own, so closing Rah never closes the program it opened."""
+    try:
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        return False
+    try:
+        return process.wait(timeout=wait) == 0
+    except subprocess.TimeoutExpired:
+        # Some helpers stay until the program they opened closes. That is a success.
+        threading.Thread(target=process.wait, daemon=True).start()
+        return True
+
+
+def open_file(path: Path) -> None:
+    if not desktop_command(["xdg-open", str(path)]):
+        raise Invalid(f"No program on this computer could open {path.name}.")
+
+
+def show_in_folder(path: Path) -> None:
+    """Open the file manager with the file selected; plain folder if it cannot select."""
+    if path.is_file() and desktop_command([
+        "gdbus", "call", "--session", "--timeout", "5", "--dest", "org.freedesktop.FileManager1",
+        "--object-path", "/org/freedesktop/FileManager1",
+        "--method", "org.freedesktop.FileManager1.ShowItems", f"['{path.as_uri()}']", "",
+    ]):
+        return
+    folder = path if path.is_dir() else path.parent
+    if not desktop_command(["xdg-open", str(folder)]):
+        raise Invalid(f"Rah could not open the folder {folder}.")
+
+
+def move_to_trash(path: Path) -> None:
+    if not desktop_command(["gio", "trash", "--", str(path)], wait=60) or path.exists():
+        raise Invalid(f"Rah could not move {path.name} to the Trash. The file was not deleted.")
+
+
 class SpeedLimiter:
     def __init__(self):
         self.lock = threading.Lock()
@@ -353,6 +391,7 @@ class Manager:
         """destination=None uses the folder chosen in Settings (default ~/Downloads/Rah)."""
         self.path = path
         self.folder_picker = None  # Set by the desktop window: opens a folder chooser.
+        self.clipboard_writer = None  # Set by the desktop window: copies text.
         private_dir(path)
         self.lockfile = (path / "lock").open("a")
         try:
@@ -541,18 +580,22 @@ class Manager:
     def command(self, values):
         ids = values.get("ids", [])
         action = values.get("action")
-        if action not in {"pause", "start", "remove", "refresh"} or not isinstance(ids, list):
+        if action not in {"pause", "start", "remove", "refresh", "redownload", "trash"} or not isinstance(ids, list):
             raise Invalid("Choose a valid download action.")
         if action == "refresh":
             if len(ids) != 1:
                 raise Invalid("Select one download to replace its link.")
             url = clean_url(values.get("url"))
+        if action == "trash":
+            return self.trash(ids)
         with self.lock:
             selected = [self.jobs[key] for key in dict.fromkeys(ids) if key in self.jobs]
             if not selected:
                 raise Invalid("Select a download first.")
             if action == "remove" and any(job["id"] in self.active for job in selected):
                 raise Invalid("Pause active downloads before removing them.")
+            if action == "redownload" and any(job["id"] in self.active for job in selected):
+                raise Invalid("Pause active downloads before downloading them again.")
             if action == "refresh" and (selected[0]["id"] in self.active or selected[0]["status"] == "complete"):
                 raise Invalid("Select a paused or failed download.")
             for job in selected:
@@ -563,17 +606,85 @@ class Manager:
                         self.active[key][0].set()
                 if action == "start" and job["status"] in {"paused", "failed", "queued"}:
                     job.update(status="queued", scheduled=0, error="")
+                if action == "redownload":
+                    self.start_over(job)
                 if action == "remove":
-                    if job.get("kind") == "media":
-                        shutil.rmtree(self.parts(job), ignore_errors=True)
-                    else:
-                        self.clean_parts(self.parts(job))
+                    self.drop_parts(job)
                     del self.jobs[key]
                 if action == "refresh":
                     if job.get("kind") == "media":
                         raise Invalid("Video downloads keep their page address. Remove and add the video again.")
                     job.update(url=url, host=urllib.parse.urlsplit(url).netloc, error="", status="paused")
             self.save()
+
+    def drop_parts(self, job):
+        if job.get("kind") == "media":
+            shutil.rmtree(self.parts(job), ignore_errors=True)
+        else:
+            self.clean_parts(self.parts(job))
+
+    def start_over(self, job):
+        """Download again from the beginning. A finished file that is still there is kept."""
+        self.drop_parts(job)
+        old = Path(job["path"]) if job["path"] else None
+        if job.get("kind") == "media" and old and old.exists():
+            # yt-dlp skips a file that exists, so give the new copy its own number.
+            base = old.stem.removesuffix(f" ({job['copy']})") if job.get("copy") else old.stem
+            taken = {item.stem for item in old.parent.iterdir()}
+            job["copy"] = next(index for index in range(1, 10_000) if f"{base} ({index})" not in taken)
+        job.pop("publish", None)
+        job.pop("finished", None)
+        job.update(status="queued", scheduled=0, error="", path="", done=0, total=0, speed=0)
+
+    def find(self, key):
+        with self.lock:
+            job = self.jobs.get(key) if isinstance(key, str) else None
+            if job is None:
+                raise Invalid("Select a download first.")
+            return dict(job)
+
+    def open(self, values):
+        """Open a finished file, or show where a download is saved."""
+        job = self.find(values.get("id"))
+        target = values.get("target")
+        path = Path(job["path"]) if job["path"] else None
+        if target == "file":
+            if job["status"] != "complete" or path is None:
+                raise Invalid("This download is not finished yet.")
+            if not path.is_file():
+                raise Invalid(f"{path.name} was moved or deleted. Choose Redownload to get it again.")
+            open_file(path)
+        elif target == "folder":
+            place = path if path is not None and path.is_file() else path.parent if path is not None else self.folder(job)
+            if not place.exists():
+                raise Invalid(f"The folder {place} does not exist.")
+            show_in_folder(place)
+        else:
+            raise Invalid("Choose a valid download action.")
+
+    def links(self, values):
+        """The full addresses, which the list leaves out. With copy, put them on the clipboard."""
+        ids = values.get("ids")
+        if not isinstance(ids, list) or not ids:
+            raise Invalid("Select a download first.")
+        links = [self.find(key)["url"] for key in ids]
+        copied = values.get("copy") is True and self.clipboard_writer is not None
+        if copied:
+            self.clipboard_writer("\n".join(links))
+        return {"links": links, "copied": copied}
+
+    def trash(self, ids):
+        """Move finished files to the Trash and take them off the list."""
+        jobs = [self.find(key) for key in dict.fromkeys(ids)]
+        if not jobs or any(job["status"] != "complete" or not job["path"] for job in jobs):
+            raise Invalid("Select finished downloads to delete their files.")
+        for job in jobs:
+            path = Path(job["path"])
+            if path.is_file():
+                move_to_trash(path)
+            with self.lock:
+                self.jobs.pop(job["id"], None)
+                self.save()
 
     @staticmethod
     def clean_parts(folder):
@@ -688,7 +799,8 @@ class Manager:
             os.close(directory)
         with self.lock:
             job.pop("publish", None)
-            job.update(status="complete", error="", path=str(target), done=size, total=size, speed=0, finished=time.time())
+            job.update(status="complete", error="", path=str(target), name=target.name,
+                       done=size, total=size, speed=0, finished=time.time())
             self.save()
         self.clean_parts(folder)
 
@@ -1023,10 +1135,12 @@ class Manager:
         folder = self.parts(job)
         private_dir(folder.parent)
         private_dir(folder)
+        copy = f" ({job['copy']})" if job.get("copy") else ""
+        quality = "" if job.get("audio") or job["category"] == "Audio" else "%(height& - {}p|)s"
         arguments = [
             tool, "--no-playlist", "--newline", "--no-colors", "--progress", "--continue", "--no-mtime", "--no-simulate",
             "-f", job["format"], "--paths", f"home:{self.folder(job)}", "--paths", f"temp:{folder}",
-            "-o", "%(title).150B.%(ext)s" if job.get("audio") or job["category"] == "Audio" else "%(title).150B%(height& - {}p|)s.%(ext)s",
+            "-o", f"%(title).150B{quality}{copy}.%(ext)s",
             "--progress-template",
             "download:RAH|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s",
             "--progress-template", "postprocess:RAHPP|%(progress.postprocessor)s",
@@ -1177,6 +1291,11 @@ def make_handler(manager, token):
                     return self.reply_json(200, {"added": manager.add_media(payload)})
                 if self.path == "/api/choose-folder":
                     return self.reply_json(200, {"folder": manager.choose_folder()})
+                if self.path == "/api/links":
+                    return self.reply_json(200, manager.links(payload))
+                if self.path == "/api/open":
+                    manager.open(payload)
+                    return self.reply_json(200, {"ok": True})
                 if self.path == "/api/tools":
                     manager.tools(payload)
                     return self.reply_json(200, {"ok": True})
