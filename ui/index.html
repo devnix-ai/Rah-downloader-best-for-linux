@@ -104,6 +104,12 @@
       <div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary" id="video-submit" disabled>Download</button></div>
     </form>
   </dialog>
+  <div id="row-menu" class="menu" role="menu" aria-label="Download actions" tabindex="-1" hidden><p id="menu-count" hidden></p></div>
+  <dialog id="properties-dialog" aria-labelledby="properties-heading">
+    <h2 id="properties-heading">Download properties</h2>
+    <dl id="properties"></dl>
+    <div class="dialog-actions"><button type="button" class="primary" data-close>Close</button></div>
+  </dialog>
   <dialog id="refresh-dialog">
     <form id="refresh-form">
       <h2>Replace download link</h2>

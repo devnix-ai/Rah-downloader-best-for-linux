@@ -95,6 +95,8 @@ function startResize(header, handle) {
 }
 let pollBusy = false;
 let refreshingId;
+let anchorId;   // Where a Shift+click range starts.
+let currentId;  // The row that the keyboard is on.
 
 async function request(path, data) {
   const options = data === undefined ? {} : {
@@ -121,12 +123,15 @@ function show(message, area = byId("notice")) {
 
 function newRow(job) {
   const row = document.createElement("tr");
+  row.dataset.id = job.id;
+  row.tabIndex = -1;
   const checkbox = document.createElement("input");
   checkbox.type = "checkbox";
   checkbox.addEventListener("change", () => {
     if (checkbox.checked) selected.add(job.id);
     else selected.delete(job.id);
-    updateControls();
+    anchorId = currentId = job.id;
+    render();
   });
   row.insertCell().append(checkbox);
   const file = row.insertCell();
@@ -191,6 +196,7 @@ function renderSortHeaders() {
 }
 
 function renderRow(node, job) {
+  node.row.tabIndex = job.id === currentId ? 0 : -1;
   node.checkbox.checked = selected.has(job.id);
   node.checkbox.setAttribute("aria-label", `Select ${job.name}`);
   node.name.textContent = job.name;
@@ -240,6 +246,7 @@ function render() {
     (!search || `${job.name} ${job.host}`.toLowerCase().includes(search))
   ));
   visible.sort(compareJobs);
+  if (!visible.some(job => job.id === currentId)) currentId = visible[0]?.id;
   const ids = new Set(visible.map(job => job.id));
   for (const [id, node] of rowNodes) {
     if (!ids.has(id)) {
@@ -269,6 +276,7 @@ function render() {
   byId("destination").textContent = `Saving to ${state.destination}`;
   renderTools();
   updateControls();
+  updateMenu();
 }
 
 function renderTools() {
@@ -481,11 +489,7 @@ byId("settings-button").addEventListener("click", () => {
   openDialog("settings-dialog");
   renderTools();
 });
-byId("refresh").addEventListener("click", () => {
-  refreshingId = visible.find(job => selected.has(job.id)).id;
-  byId("replacement").value = "";
-  openDialog("refresh-dialog");
-});
+byId("refresh").addEventListener("click", replaceLink);
 document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => button.closest("dialog").close()));
 byId("add-form").addEventListener("submit", event => submit(event, "/api/add", {
   urls: byId("urls").value,
@@ -518,17 +522,281 @@ byId("select-all").addEventListener("change", event => {
   }
   render();
 });
-for (const action of ["start", "pause", "remove"]) {
-  byId(action).addEventListener("click", async () => {
-    if (action === "remove" && !window.confirm("Remove selected entries from Rah? Finished files stay on disk.")) return;
+for (const action of ["start", "pause", "remove"]) byId(action).addEventListener("click", () => act(action));
+
+/* ---- Selecting rows, and what you can do with them ---- */
+
+const isActive = job => ["downloading", "pausing"].includes(job.status);
+const isFinished = job => job.status === "complete";
+const every = test => jobs => jobs.length > 0 && jobs.every(test);
+const some = test => jobs => jobs.some(test);
+const single = test => jobs => jobs.length === 1 && test(jobs[0]);
+
+function selectedJobs() {
+  return visible.filter(job => selected.has(job.id));
+}
+
+async function attempt(work) {
+  try {
+    show("");
+    await work();
+  } catch (error) {
+    show(error.message);
+  }
+}
+
+function act(action) {
+  const jobs = selectedJobs();
+  const ids = jobs.map(job => job.id);
+  const what = ids.length === 1 ? `“${jobs[0].name}”` : `${ids.length} downloads`;
+  const question = {
+    remove: `Remove ${what} from the list? Finished files stay on disk.`,
+    trash: `Move ${ids.length === 1 ? what : `the files of ${what}`} to the Trash and remove ${ids.length === 1 ? "it" : "them"} from the list?`,
+    redownload: jobs.some(job => !isFinished(job) && job.done > 0) &&
+      `Download ${what} again from the beginning? The part that is already downloaded will be lost.`,
+  }[action];
+  if (!ids.length || (question && !window.confirm(question))) return undefined;
+  return attempt(async () => {
     try {
-      await request("/api/action", {action, ids: visible.filter(job => selected.has(job.id)).map(job => job.id)});
-      show("");
+      await request("/api/action", {action, ids});
+    } finally {
       await reload();
-    } catch (error) {
-      show(error.message);
     }
   });
 }
+
+function openSelected(target) {
+  const [job] = selectedJobs();
+  if (job) attempt(() => request("/api/open", {id: job.id, target}));
+}
+
+function replaceLink() {
+  refreshingId = selectedJobs()[0].id;
+  byId("replacement").value = "";
+  openDialog("refresh-dialog");
+}
+
+function copyLinks() {
+  attempt(async () => {
+    const {links, copied} = await request("/api/links", {ids: selectedJobs().map(job => job.id), copy: true});
+    if (!copied) await navigator.clipboard.writeText(links.join("\n"));
+  });
+}
+
+function showProperties() {
+  const [job] = selectedJobs();
+  if (!job) return;
+  attempt(async () => {
+    const {links} = await request("/api/links", {ids: [job.id]});
+    const date = seconds => seconds ? fullFormat.format(new Date(seconds * 1000)) : "—";
+    const list = byId("properties");
+    list.replaceChildren();
+    for (const [label, value] of [
+      ["Name", job.name],
+      ["Status", job.error ? `${states[job.status]}: ${job.error}` : states[job.status]],
+      ["Type", [job.category, job.quality].filter(Boolean).join(" · ")],
+      ["Size", job.total ? `${humanSize(job.total)} (${job.total.toLocaleString()} bytes)` : "Unknown"],
+      ["Downloaded", isFinished(job) || !job.done ? "" : humanSize(job.done)],
+      ["Saved in", job.path || job.folder],
+      ["Link", links[0]],
+      ["Added", date(job.created)],
+      ["Last tried", date(job.tried)],
+      ["Finished", date(job.finished)],
+      ["SHA-256", job.checksum],
+    ]) {
+      if (!value) continue;
+      const term = document.createElement("dt");
+      const detail = document.createElement("dd");
+      term.textContent = label;
+      detail.textContent = value;
+      detail.dir = "auto";
+      list.append(term, detail);
+    }
+    openDialog("properties-dialog");
+  });
+}
+
+function selectOnly(id) {
+  selected.clear();
+  selected.add(id);
+  anchorId = currentId = id;
+}
+
+/* Click selects one row, Ctrl+click adds or removes a row, Shift+click selects a range. */
+function selectRow(id, {toggle = false, range = false} = {}) {
+  const from = visible.findIndex(job => job.id === anchorId);
+  if (range && from >= 0) {
+    const to = visible.findIndex(job => job.id === id);
+    if (!toggle) selected.clear();
+    visible.slice(Math.min(from, to), Math.max(from, to) + 1).forEach(job => selected.add(job.id));
+    currentId = id;
+  } else if (toggle) {
+    if (!selected.delete(id)) selected.add(id);
+    anchorId = currentId = id;
+  } else {
+    selectOnly(id);
+  }
+  render();
+}
+
+const rowId = event => event.target.closest("tr[data-id]")?.dataset.id;
+
+function openRow() {
+  const [job] = selectedJobs();
+  if (job && isFinished(job)) openSelected("file");
+  else showProperties();
+}
+
+byId("rows").addEventListener("mousedown", event => {
+  if (event.shiftKey) event.preventDefault();  // Shift+click selects rows, not text.
+});
+byId("rows").addEventListener("click", event => {
+  const id = rowId(event);
+  if (!id || event.target.matches("input")) return;
+  selectRow(id, {toggle: event.ctrlKey || event.metaKey || event.target.cellIndex === 0, range: event.shiftKey});
+  rowNodes.get(id)?.row.focus({preventScroll: true});
+});
+byId("rows").addEventListener("dblclick", event => {
+  if (!rowId(event) || event.target.matches("input") || event.target.cellIndex === 0) return;
+  if (!event.ctrlKey && !event.metaKey && !event.shiftKey) openRow();
+});
+byId("rows").addEventListener("keydown", event => {
+  const id = rowId(event);
+  if (!id) return;
+  const command = event.ctrlKey || event.metaKey;
+  const index = visible.findIndex(job => job.id === id);
+  const next = {ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: visible.length - 1}[event.key];
+  if (next !== undefined) {
+    const job = visible[Math.max(0, Math.min(visible.length - 1, next))];
+    selectRow(job.id, {range: event.shiftKey});
+    rowNodes.get(job.id).row.focus();
+  } else if (command && event.key.toLowerCase() === "a") {
+    visible.forEach(job => selected.add(job.id));
+    render();
+  } else if (event.target.matches("input")) {
+    return;  // Space and Enter keep their usual meaning on the checkbox.
+  } else if (event.key === " ") {
+    selectRow(id, {toggle: true});
+  } else if (event.key === "Enter") {
+    if (!selected.has(id) || selected.size > 1) selectRow(id);
+    openRow();
+  } else if (event.key === "Delete") {
+    if (!selected.has(id)) selectRow(id);
+    if (!byId("remove").disabled) act("remove");
+  } else if (event.key === "Escape") {
+    selected.clear();
+    render();
+  } else {
+    return;
+  }
+  event.preventDefault();
+});
+
+/* ---- Right-click menu ---- */
+
+const menu = byId("row-menu");
+const menuItems = [
+  {label: "Open file", key: "Enter", run: () => openSelected("file"), when: single(isFinished), main: true},
+  {label: "Open file location", run: () => openSelected("folder"), when: single(() => true)},
+  null,
+  {label: "Start / Resume", run: () => act("start"), when: some(job => ["paused", "failed", "queued"].includes(job.status))},
+  {label: "Pause", run: () => act("pause"), when: some(job => ["downloading", "queued"].includes(job.status))},
+  {label: "Redownload", run: () => act("redownload"), when: every(job => !isActive(job))},
+  null,
+  {label: "Copy download link", run: copyLinks, when: jobs => jobs.length > 0},
+  {label: "Replace link…", run: replaceLink, when: single(job => ["paused", "failed"].includes(job.status) && job.kind !== "media")},
+  null,
+  {label: "Remove from list…", key: "Delete", run: () => act("remove"), when: every(job => !isActive(job))},
+  {label: "Move file to Trash…", run: () => act("trash"), when: every(isFinished), danger: true},
+  null,
+  {label: "Properties", run: showProperties, when: single(() => true)},
+];
+for (const item of menuItems) {
+  if (!item) {
+    menu.append(document.createElement("hr"));
+    continue;
+  }
+  item.button = document.createElement("button");
+  item.button.type = "button";
+  item.button.tabIndex = -1;
+  item.button.setAttribute("role", "menuitem");
+  item.button.classList.toggle("main", Boolean(item.main));
+  item.button.classList.toggle("danger", Boolean(item.danger));
+  const label = document.createElement("span");
+  label.textContent = item.label;
+  item.button.append(label);
+  if (item.key) {
+    const key = document.createElement("kbd");
+    key.textContent = item.key;
+    item.button.append(key);
+  }
+  item.button.addEventListener("click", () => {
+    closeMenu();
+    setTimeout(item.run, 40);  // Let the menu disappear before a question opens.
+  });
+  menu.append(item.button);
+}
+
+/* Downloads keep moving while the menu is open, so its items follow their state. */
+function updateMenu() {
+  if (menu.hidden) return;
+  const jobs = selectedJobs();
+  if (!jobs.length) {
+    closeMenu();
+    return;
+  }
+  for (const item of menuItems) if (item) item.button.disabled = !item.when(jobs);
+  byId("menu-count").hidden = jobs.length < 2;
+  byId("menu-count").textContent = `${jobs.length} downloads selected`;
+}
+
+function openMenu(x, y) {
+  menu.hidden = false;
+  updateMenu();
+  const box = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(6, Math.min(x, window.innerWidth - box.width - 6))}px`;
+  menu.style.top = `${Math.max(6, Math.min(y, window.innerHeight - box.height - 6))}px`;
+  menu.focus({preventScroll: true});
+}
+
+function closeMenu() {
+  if (menu.hidden) return;
+  const inside = menu.contains(document.activeElement);
+  menu.hidden = true;
+  if (inside) rowNodes.get(currentId)?.row.focus({preventScroll: true});
+}
+
+byId("rows").addEventListener("contextmenu", event => {
+  const id = rowId(event);
+  if (!id) return;
+  event.preventDefault();
+  if (selected.has(id)) currentId = id;  // Right-click inside a selection keeps all of it.
+  else selectOnly(id);
+  render();
+  const box = rowNodes.get(id).row.getBoundingClientRect();
+  const fromKeyboard = event.button !== 2;
+  openMenu(fromKeyboard ? box.left + 48 : event.clientX, fromKeyboard ? box.bottom : event.clientY);
+});
+menu.addEventListener("contextmenu", event => event.preventDefault());
+menu.addEventListener("keydown", event => {
+  const buttons = [...menu.querySelectorAll("button:not(:disabled)")];
+  const index = buttons.indexOf(document.activeElement);
+  if (event.key === "ArrowDown") buttons[(index + 1) % buttons.length].focus();
+  else if (event.key === "ArrowUp") buttons[index <= 0 ? buttons.length - 1 : index - 1].focus();
+  else if (event.key === "Home") buttons[0].focus();
+  else if (event.key === "End") buttons[buttons.length - 1].focus();
+  else if (event.key === "Escape" || event.key === "Tab") closeMenu();
+  else return;
+  event.preventDefault();
+});
+document.addEventListener("pointerdown", event => {
+  if (!menu.contains(event.target)) closeMenu();
+}, true);
+document.addEventListener("scroll", event => {
+  if (event.target !== menu) closeMenu();
+}, true);
+window.addEventListener("resize", closeMenu);
+window.addEventListener("blur", closeMenu);
+
 reload();
 setInterval(reload, 1000);

@@ -2,3 +2,9 @@ __pycache__/
 *.py[cod]
 .venv/
 .coverage
+/.aws/
+/*.deb
+/rah-download-manager-*-source.zip
+/packaging/keys/
+/packaging/firefox/*.xpi
+/rah-firefox-*.zip

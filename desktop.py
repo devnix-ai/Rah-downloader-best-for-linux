@@ -83,6 +83,18 @@ def watch_clipboard(window, view, manager):
     clipboard.request_text(received, False)  # Ignore whatever was copied before Rah started.
     clipboard.connect("owner-change", lambda board, _event: board.request_text(received, True))
 
+    def copy(text):
+        """Called from the web server thread. Rah must not offer a link that it copied itself."""
+        def put():
+            seen["text"] = text.strip()
+            clipboard.set_text(text, -1)
+            clipboard.store()
+            return GLib.SOURCE_REMOVE
+
+        GLib.idle_add(put)
+
+    manager.clipboard_writer = copy
+
 
 def active_jobs(manager):
     pending = {"queued", "downloading", "pausing"}

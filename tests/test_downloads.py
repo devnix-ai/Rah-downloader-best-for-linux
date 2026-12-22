@@ -120,6 +120,8 @@ class DownloadTests(unittest.TestCase):
         while time.monotonic() < deadline:
             snapshot = self.manager.snapshot()["jobs"]
             if predicate(snapshot):
+                while self.manager.active and all(job["status"] == "complete" for job in snapshot):
+                    time.sleep(0.01)  # A finished worker needs a moment to sign off.
                 return snapshot
             time.sleep(0.06)
         self.fail(f"Condition not reached: {self.manager.snapshot()}")
@@ -256,6 +258,14 @@ class DownloadTests(unittest.TestCase):
         job = self.wait_for(lambda jobs: jobs and jobs[0]["status"] in {"complete", "failed"}, timeout=60)[0]
         self.assertEqual(job["status"], "complete", job["error"])
         self.assertTrue(Path(job["path"]).is_file())
+        first = Path(job["path"])
+        first.write_bytes(b"kept")
+        for number in (1, 2):  # yt-dlp must really download again, next to the files that exist.
+            self.manager.command({"action": "redownload", "ids": [job["id"]]})
+            again = self.wait_for(lambda jobs: jobs[0]["status"] in {"complete", "failed"}, timeout=60)[0]
+            self.assertEqual((again["status"], again["name"]), ("complete", f"{first.stem} ({number}){first.suffix}"), again["error"])
+            self.assertGreater(Path(again["path"]).stat().st_size, 1000)
+        self.assertEqual(first.read_bytes(), b"kept")
 
     def test_native_host_reaches_running_rah(self):
         state = self.root / "state"
@@ -376,6 +386,91 @@ class DownloadTests(unittest.TestCase):
         self.manager.close()
         self.manager = Manager(self.profile)  # Restart without --directory: the saved folder is used.
         self.assertEqual(self.manager.snapshot()["destination"], str(elsewhere.resolve()))
+
+    def helpers(self):
+        """Stand-ins for the desktop's own programs. Each logs its arguments."""
+        folder = self.root / "helpers"
+        folder.mkdir()
+        log = self.root / "helpers.log"
+        for name, body in {
+            "xdg-open": 'case "$1" in *.mp4|*/downloads) exit 0;; esac; exit 3',
+            "gdbus": "exit 0",
+            "gio": 'mv -- "$3" "$3.trashed"',
+        }.items():
+            script = folder / name
+            script.write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\n{body}\n')
+            script.chmod(0o755)
+        old = os.environ["PATH"]
+        os.environ["PATH"] = f"{folder}{os.pathsep}{old}"
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        return folder, lambda: log.read_text().splitlines() if log.exists() else []
+
+    def finished(self, count=1):
+        return self.wait_for(lambda jobs: len(jobs) == count and all(job["status"] == "complete" for job in jobs))
+
+    def test_open_file_and_its_location(self):
+        folder, log = self.helpers()
+        self.manager.add({"urls": self.base + "/single", "paused": True})
+        job = self.manager.snapshot()["jobs"][0]
+        with self.assertRaisesRegex(ValueError, "not finished"):
+            self.manager.open({"id": job["id"], "target": "file"})
+        self.manager.open({"id": job["id"], "target": "folder"})
+        self.assertEqual(log(), [f"xdg-open {self.downloads}"])  # Nothing to select yet: the folder opens.
+        self.manager.command({"action": "start", "ids": [job["id"]]})
+        path = Path(self.finished()[0]["path"])
+        self.manager.open({"id": job["id"], "target": "file"})
+        self.manager.open({"id": job["id"], "target": "folder"})
+        self.assertEqual(log()[1], f"xdg-open {path}")
+        self.assertIn(f"ShowItems ['{path.as_uri()}']", log()[2])
+        (folder / "gdbus").write_text("#!/bin/sh\nexit 1\n")  # No file manager on D-Bus.
+        self.manager.open({"id": job["id"], "target": "folder"})
+        self.assertEqual(log()[-1], f"xdg-open {self.downloads}")
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "moved or deleted"):
+            self.manager.open({"id": job["id"], "target": "file"})
+        for wrong in ({"id": "nope", "target": "file"}, {"id": [], "target": "file"}, {"id": job["id"], "target": "/etc"}):
+            with self.assertRaises(ValueError):
+                self.manager.open(wrong)
+
+    def test_redownload_starts_over_and_keeps_the_old_file(self):
+        self.manager.add({"urls": self.base + "/multi"})
+        job = self.finished()[0]
+        first = Path(job["path"])
+        first.write_bytes(b"edited by the user")
+        self.manager.command({"action": "redownload", "ids": [job["id"]]})
+        again = self.wait_for(lambda jobs: jobs[0]["status"] == "complete" and jobs[0]["path"])[0]
+        self.assertEqual(again["id"], job["id"])
+        self.assertEqual(first.read_bytes(), b"edited by the user")
+        self.assertEqual((again["name"], Path(again["path"]).name), ("example (1).mp4", "example (1).mp4"))
+        self.assertEqual(hashlib.sha256(Path(again["path"]).read_bytes()).hexdigest(), DIGEST)
+        # With both files gone, the original name is free again.
+        first.unlink()
+        Path(again["path"]).unlink()
+        self.manager.command({"action": "redownload", "ids": [job["id"]]})
+        self.wait_for(lambda jobs: jobs[0]["status"] == "complete" and first.is_file())
+        self.assertEqual(self.manager.snapshot()["jobs"][0]["name"], "example.mp4")
+
+    def test_copy_link_and_move_to_trash(self):
+        _, log = self.helpers()
+        self.manager.add({"urls": f"{self.base}/multi?key=1\n{self.base}/single"})
+        jobs = self.finished(2)
+        ids = [job["id"] for job in jobs]
+        expected = [f"{self.base}/multi?key=1", f"{self.base}/single"]
+        self.assertEqual(self.manager.links({"ids": ids, "copy": True}), {"links": expected, "copied": False})
+        written = []
+        self.manager.clipboard_writer = written.append
+        self.assertTrue(self.manager.links({"ids": ids, "copy": True})["copied"])
+        self.assertEqual(written, ["\n".join(expected)])
+        path = Path(jobs[0]["path"])
+        self.manager.command({"action": "trash", "ids": ids[:1]})
+        self.assertEqual(log(), [f"gio trash -- {path}"])
+        self.assertFalse(path.exists())
+        self.assertEqual([job["id"] for job in self.manager.snapshot()["jobs"]], ids[1:])
+        (self.root / "helpers" / "gio").write_text("#!/bin/sh\nexit 1\n")
+        with self.assertRaisesRegex(ValueError, "not deleted"):
+            self.manager.command({"action": "trash", "ids": ids[1:]})
+        self.assertTrue(Path(jobs[1]["path"]).exists())
+        self.assertEqual(len(self.manager.snapshot()["jobs"]), 1)
 
     def test_list_layout_is_remembered(self):
         self.manager.save_view({"sort": {"key": "finished", "descending": False}})

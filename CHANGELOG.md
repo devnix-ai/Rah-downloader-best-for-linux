@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.5
+
+- Click anywhere on a download to select it. Ctrl+click adds or removes one, Shift+click selects a range, and the arrow keys, Ctrl+A and Esc work too. Double-click opens a finished file.
+- Right-click a download for **Open file**, **Open file location** (with the file selected in the file manager), **Start / Resume**, **Pause**, **Redownload**, **Copy download link**, **Replace link…**, **Remove from list…**, **Move file to Trash…** and **Properties**. With several downloads selected, the menu acts on all of them.
+- **Redownload** starts the same entry again from the beginning. A finished file that is still in the folder is kept, and the new one gets a number: `report (1).pdf`.
+- The list shows the name the file really has on disk, including that number.
+- Rows no longer change height while the speed changes.
+
 ## 0.4.4
 
 - Resize any column: drag the line at the right edge of its heading, or focus it and use the arrow keys. Double-click the line to go back to the standard layout.
