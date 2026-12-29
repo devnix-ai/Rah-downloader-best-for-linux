@@ -26,7 +26,7 @@
       "all_frames": true
     }
   ],
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9g909hrGTPQQ2Yik8d91rWHa44rKyteiWEWT+u2umrlbW4cds9lf3BN5oOgLo563pLMw+A3NIkPouSuFZ9eHWAwrCMP7PlFY1znLrr8pG8uI3rTxMNDOLyExfkGBTAREQeqhtlCHD2Z1Pr74W/DBzkE+pcfIzLnk8EnaOEZ7GINS8AyH3q1TVSpOpbScJv78X4Wg/paXLHRS8AmFGJUobB6/M0AmEkcv+0zKTa71EdBohSzgRwaagCpr/W03alpSawIjmcLcmPibR6vscp0dcmAx8kEr3KMkrjf+EPzFLyOeYk0QRi8HgSZ9QSo0PZdjwrFFaWLZOe4jzEaxDrfuxwIDAQAB",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA606Xnt1Tyjad0a53g/fNRgAvvL6chk0L9zRWsUezER+eAZaVFE1yBLWNb2xC9tFtyiu9a1ajCQRlbxh/sn8z4tHU0uxdo7lL6Mm9eNrGtxaFanqHz5hBycbasqi7ok/5MzYYa/ioDCVMCp+W3OYUCCaP2GMKb8yP8k1KJj+WS59Q+E21bpC7TNZp6DzPD/C+jYCkAtFmyhH3nvC/ch7z8jvfqG1ZiAA8Qtwh6Cvb6tMLbu2gxNkiYs7nYALx5S9WIR/t5jUqRnqnF6W66ZMp65XDn4wZce53bsr2zdEh4E5oZAgVVC9xC6welr+yQY7t802TJZqi3SqN/lBPnxj7DwIDAQAB",
   "minimum_chrome_version": "116",
   "permissions": [
     "downloads",

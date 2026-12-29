@@ -14,6 +14,10 @@
 - Unfinished downloads from 0.4 continue where they stopped.
 - Fixed: reopening Rah right after quitting could say that it was already running.
 
+### Package 0.5.0-2
+
+- Security: the Chrome extension has a new signing key and a new ID, because the old key was published in the repository by mistake. Rah no longer accepts the old extension. Chrome installs the new one the next time it starts; if the old one is still listed in `chrome://extensions`, remove it. The extension's settings start from their defaults.
+
 ## 0.4.5
 
 - Click anywhere on a download to select it. Ctrl+click adds or removes one, Shift+click selects a range, and the arrow keys, Ctrl+A and Esc work too. Double-click opens a finished file.
