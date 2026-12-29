@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import collections
 import concurrent.futures
 import contextlib
+import errno
 import fcntl
 import hashlib
 import hmac
+import http.client
 import json
 import mimetypes
 import os
@@ -31,9 +34,13 @@ from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.4.5"
+VERSION = "0.5.0"
 CHUNK = 64 * 1024
-MIN_SEGMENT = 2 * 1024 * 1024
+MIN_SEGMENT = 1024 * 1024  # Never cut a file into pieces smaller than this.
+MAX_CONNECTIONS = 32
+OVERLAP = 4096  # Bytes read again to recognise a file whose server sends no strong ETag.
+RETRIES = 6
+BUSY_CODES = {403, 408, 425, 429, 500, 502, 503, 504, 509}  # Often "too many connections".
 BODY_LIMIT = 4 * 1024 * 1024
 TIMEOUT = 8
 ASSETS = Path(__file__).resolve().parent / "ui"
@@ -203,6 +210,19 @@ class TransferError(Exception):
     pass
 
 
+class RangeRefused(TransferError):
+    """The server answered a request for one piece with something else."""
+
+
+@contextlib.contextmanager
+def saving():
+    """Tell a full disk apart from a lost connection: only the connection is worth retrying."""
+    try:
+        yield
+    except OSError as error:
+        raise TransferError(f"Rah could not save the file: {error.strerror or type(error).__name__}.") from error
+
+
 def private_dir(path: Path) -> None:
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
 
@@ -292,13 +312,26 @@ def source_id(url):
     return hashlib.sha256(location.encode()).hexdigest()
 
 
-def inspect_file(url, connections, extra=None):
+def validators(headers):
+    """(strong ETag, anything weaker that still hints at a changed file)."""
+    tag = headers.get("ETag", "")
+    if len(tag) > 1 and tag.startswith('"') and tag.endswith('"'):
+        return tag, ""
+    return "", headers.get("Last-Modified", "") or tag
+
+
+def inspect_file(url, extra=None):
     try:
         response = open_url(url, extra, Range="bytes=0-0")
     except urllib.error.HTTPError as error:
         if error.code not in {400, 416, 501}:
             raise
         error.close()
+        response = open_url(url, extra)
+    interval = content_range(response)
+    ranged = response.status == 206 and interval is not None and interval[:2] == (0, 0) and interval[2] > 0
+    if response.status == 206 and not ranged:
+        response.close()  # Ranges without a usable size: ask for the whole file instead.
         response = open_url(url, extra)
     with response:
         hint = response_name(url, {})
@@ -307,23 +340,145 @@ def inspect_file(url, connections, extra=None):
             suffix in extensions for extensions in KINDS.values()
         ):
             raise TransferError("The server returned a web page. Check for an expired link or a sign-in page.")
-        metadata = content_range(response)
-        tag = response.headers.get("ETag", "")
-        if response.status == 206:
-            if not metadata or metadata[0:2] != (0, 0) or metadata[2] <= 0:
-                raise TransferError("The server sent an invalid byte range.")
-            size = metadata[2]
-        else:
-            size = int(response.headers.get("Content-Length", "0") or "0")
-        supports_range = response.status == 206 and tag.startswith('"') and tag.endswith('"')
-        count = min(connections, max(1, size // MIN_SEGMENT)) if supports_range else 1
-        ranges = [(size * i // count, size * (i + 1) // count - 1) for i in range(count)]
+        etag, modified = validators(response.headers)
         return {
-            "size": size, "etag": tag if supports_range else "",
+            "size": interval[2] if ranged else int(response.headers.get("Content-Length", "0") or "0"),
+            "ranged": ranged, "etag": etag, "modified": modified,
             "source": source_id(response.geturl()), "requested_source": source_id(url),
-            "ranges": [list(item) for item in ranges] if supports_range else [],
-            "name": response_name(url, response.headers),
+            "name": response_name(url, response.headers), "address": response.geturl(),
         }
+
+
+class Segment:
+    __slots__ = ("path", "start", "end", "done", "busy")
+
+    def __init__(self, folder, start, end):
+        self.path = folder / f"seg-{start}"
+        self.start, self.end, self.done, self.busy = start, end, 0, False
+
+    @property
+    def left(self):
+        return self.end - self.start - self.done
+
+
+class Segments:
+    """The pieces of one download, shared by its connections.
+
+    Every piece is a file named after the byte where it starts, and it ends where the next piece
+    starts. The folder alone says what is saved, so a download resumes after a crash, and a piece
+    can be cut in two while it is being downloaded.
+    """
+
+    def __init__(self, folder, size):
+        self.folder = folder
+        self.lock = threading.Lock()
+        self.live = 0  # Connections at work.
+        self.answered = False  # The server has sent at least one piece correctly.
+        starts = {int(item.name[4:]) for item in folder.glob("seg-*") if re.fullmatch(r"seg-\d+", item.name)}
+        starts = sorted({0} | {start for start in starts if start < size})
+        self.items = [Segment(folder, low, high) for low, high in zip(starts, starts[1:] + [size])]
+        for item in self.items:
+            if item.path.exists():
+                item.done = item.path.stat().st_size
+                if item.left < 0:  # Joining was interrupted: the next piece still has these bytes.
+                    os.truncate(item.path, item.end - item.start)
+                    item.done = item.end - item.start
+
+    def saved(self):
+        return sum(item.done for item in self.items)
+
+    def cut(self, item, middle):
+        fresh = Segment(self.folder, middle, item.end)
+        with saving():
+            fresh.path.touch(mode=0o600)
+        item.end = middle
+        self.items.insert(self.items.index(item) + 1, fresh)
+        return fresh
+
+    def divide(self, count):
+        """Cut a new download into equal pieces."""
+        if len(self.items) == 1 and not self.items[0].done:
+            size = self.items[0].end
+            count = min(count, max(1, size // MIN_SEGMENT))
+            item = self.items[0]
+            for index in range(1, count):
+                item = self.cut(item, size * index // count)
+
+    def take(self, finished=None):
+        """Work for a free connection: a waiting piece, or half of the largest one in progress."""
+        with self.lock:
+            if finished:
+                finished.busy = False
+            item = next((item for item in self.items if not item.busy and item.left), None)
+            if item is None:
+                largest = max(self.items, key=lambda item: item.left)
+                if largest.left < 2 * MIN_SEGMENT:
+                    self.live -= 1
+                    return None
+                item = self.cut(largest, largest.end - largest.left // 2)
+            item.busy = True
+            return item
+
+    def give_up(self, item):
+        """Close this connection and leave its piece to the others. The last one has to stay."""
+        with self.lock:
+            if self.live <= 1:
+                return False
+            self.live -= 1
+            item.busy = False
+            return True
+
+    def rest(self):
+        with self.lock:
+            self.live = 0
+            for item in self.items:
+                item.busy = False
+
+    def map(self):
+        with self.lock:
+            return [[item.start, item.end, item.done, int(item.busy)] for item in self.items]
+
+
+def upgrade_parts(folder, old):
+    """Carry over unfinished downloads from Rah 0.4: part-0, part-1, … become seg-<first byte>."""
+    if not old.get("ranges"):
+        return old
+    for index, (low, _) in enumerate(old["ranges"]):
+        part, target = folder / f"part-{index}", folder / f"seg-{low}"
+        if part.exists():
+            part.replace(target)
+        else:
+            target.touch(mode=0o600)
+    old = {**{key: value for key, value in old.items() if key != "ranges"}, "ranged": True, "modified": ""}
+    write_json(folder / "metadata.json", old)
+    return old
+
+
+def append_file(source, output, stop):
+    """Copy a piece to the end of the open file, inside the kernel where it can."""
+    with source.open("rb") as piece:
+        left = os.fstat(piece.fileno()).st_size
+        while left:
+            if stop.is_set():
+                raise Interrupted()
+            try:
+                copied = os.copy_file_range(piece.fileno(), output.fileno(), min(left, 16 * 1024 * 1024))
+            except OSError as error:
+                if error.errno not in {errno.EXDEV, errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP, errno.EPERM, errno.EIO}:
+                    raise
+                copied = 0
+            if not copied:
+                break
+            left -= copied
+        while left:
+            if stop.is_set():
+                raise Interrupted()
+            block = os.read(piece.fileno(), 1024 * 1024)
+            if not block:
+                raise OSError(errno.EIO, "A saved piece is incomplete")
+            left -= len(block)
+            while block:
+                block = block[output.write(block):]
 
 
 def desktop_command(command, wait=6) -> bool:
@@ -400,11 +555,15 @@ class Manager:
             self.lockfile.close()
             raise Invalid("Rah is already running with this profile.") from error
         self.statefile = path / "downloads.json"
-        self.state = {"settings": {"parallel": 2, "connections": 4, "rate": 0}, "jobs": {}}
+        self.state = {"settings": {"parallel": 2, "connections": 8, "rate": 0, "engine": 2}, "jobs": {}}
         if self.statefile.exists():
             self.state = json.loads(self.statefile.read_text())
         self.jobs = self.state["jobs"]
         self.settings = self.state["settings"]
+        if self.settings.get("engine") != 2:
+            self.settings["engine"] = 2
+            if self.settings["connections"] == 4:  # The old default. 0.5 starts with 8, like IDM.
+                self.settings["connections"] = 8
         self.settings.setdefault("clipboard", True)
         self.settings.setdefault("on_close", "minimize")
         self.destination = destination
@@ -416,6 +575,7 @@ class Manager:
         self.destination.mkdir(parents=True, exist_ok=True)
         self.tool_info = {"ytdlp": "", "deno": "", "ffmpeg": bool(shutil.which("ffmpeg")), "installing": False, "error": ""}
         self.active = {}
+        self.plans = {}  # Pieces of unfinished downloads, for the progress map.
         self.lock = threading.RLock()
         self.closed = threading.Event()
         self.limiter = SpeedLimiter()
@@ -425,6 +585,10 @@ class Manager:
                 job["status"] = "queued" if job["status"] == "downloading" else "paused"
             job["speed"] = 0
             job.setdefault("folder", str(self.destination))
+            if job["status"] != "complete" and job.get("kind") != "media" and job["total"]:
+                with contextlib.suppress(OSError):
+                    if (self.parts(job) / "seg-0").exists():
+                        self.plans[job["id"]] = Segments(self.parts(job), job["total"])
             if job["status"] == "complete":
                 self.clean_parts(self.parts(job))
                 if "finished" not in job:
@@ -443,6 +607,9 @@ class Manager:
                 {key: value for key, value in item.items() if key not in {"url", "publish", "headers", "cookies"}}
                 for item in self.jobs.values()
             ]
+            for job in jobs:
+                if plan := self.plans.get(job["id"]):
+                    job.update(segments=plan.map(), connections=plan.live)
             return {
                 "jobs": jobs, "settings": dict(self.settings), "destination": str(self.destination),
                 "tools": dict(self.tool_info), "version": VERSION, "autostart": autostart_enabled(),
@@ -475,7 +642,7 @@ class Manager:
             self.save()
 
     def configure(self, values):
-        rules = {"parallel": (1, 8), "connections": (1, 8), "rate": (0, 1024 * 1024)}
+        rules = {"parallel": (1, 8), "connections": (1, MAX_CONNECTIONS), "rate": (0, 1024 * 1024)}
         for key, (low, high) in rules.items():
             value = values.get(key)
             if type(value) is not int or not low <= value <= high:
@@ -618,6 +785,7 @@ class Manager:
             self.save()
 
     def drop_parts(self, job):
+        self.plans.pop(job["id"], None)
         if job.get("kind") == "media":
             shutil.rmtree(self.parts(job), ignore_errors=True)
         else:
@@ -690,7 +858,7 @@ class Manager:
     def clean_parts(folder):
         if folder.is_dir():
             for child in folder.iterdir():
-                if child.name in {"metadata.json", "metadata.tmp", "assembled", "single"} or re.fullmatch(r"part-\d+", child.name):
+                if child.name in {"metadata.json", "metadata.tmp", "assembled", "single"} or re.fullmatch(r"(part|seg)-\d+", child.name):
                     child.unlink(missing_ok=True)
             with contextlib.suppress(OSError):
                 folder.rmdir()
@@ -710,40 +878,29 @@ class Manager:
                     self.save()
                     task.start()
 
-    def update_progress(self, job, done, started, baseline):
+    def update_progress(self, job, done, recent):
+        """Speed over the last seconds, so it follows what the connections do now."""
+        now = time.monotonic()
+        if now - recent[-1][0] >= 0.25:
+            recent.append((now, done))
+            while len(recent) > 2 and now - recent[1][0] >= 4:
+                recent.popleft()
+        since, before = recent[0]
         with self.lock:
             job["done"] = done
-            job["speed"] = int(max(0, done - baseline) / max(0.2, time.monotonic() - started))
+            job["speed"] = int(max(0, done - before) / max(0.2, now - since))
 
-    def download_part(self, url, path, metadata, bounds, stop, progress, extra=None):
-        headers = {}
-        mode = "wb"
+    def download_whole(self, url, path, metadata, stop, progress, extra=None):
+        """One connection from start to end, for servers that cannot send a file in pieces."""
         budget = metadata["size"] or None
-        if bounds:
-            low, high = bounds
-            saved = path.stat().st_size if path.exists() else 0
-            budget = high - low + 1 - saved
-            if budget == 0:
-                return
-            if budget < 0:
-                raise TransferError("A partial download has an unexpected length.")
-            headers = {"Range": f"bytes={low + saved}-{high}", "If-Range": metadata["etag"]}
-            mode = "ab"
         if stop.is_set():
             raise Interrupted()
-        with open_url(url, extra, **headers) as response:
-            if bounds and (
-                response.status != 206
-                or content_range(response) != (low + saved, high, metadata["size"])
-                or response.headers.get("ETag") != metadata["etag"]
-                or source_id(response.geturl()) != metadata["source"]
-            ):
-                raise TransferError("The file or its byte ranges changed. Start again or replace its link.")
-            if not bounds and response.status != 200:
+        with open_url(url, extra) as response:
+            if response.status != 200:
                 raise TransferError("The server did not send a complete file.")
             if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                 raise TransferError("The server returned an unexpected content encoding.")
-            with path.open(mode) as output:
+            with path.open("wb") as output:
                 while budget is None or budget > 0:
                     if stop.is_set():
                         raise Interrupted()
@@ -759,6 +916,139 @@ class Manager:
                         budget -= len(block)
                 output.flush()
                 os.fsync(output.fileno())
+
+    def receive(self, connect, segment, plan, metadata, stop, progress):
+        """Download one piece until it is full. Another connection may take its second half meanwhile."""
+        with plan.lock:
+            position, end = segment.start + segment.done, segment.end
+        # Without a strong ETag, compare the last saved bytes with the server's before adding more.
+        overlap = 0 if metadata["etag"] else min(segment.done, OVERLAP)
+        with connect(position - overlap, end - 1) as response:
+            interval = content_range(response)
+            if (
+                response.status != 206 or interval is None
+                or interval[0] != position - overlap or interval[2] != metadata["size"]
+                or validators(response.headers) != (metadata["etag"], metadata["modified"])
+            ):
+                raise RangeRefused("The server no longer sends the same file. Choose Redownload or replace its link.")
+            if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                raise TransferError("The server returned an unexpected content encoding.")
+            if overlap:
+                with saving(), segment.path.open("rb") as file:
+                    file.seek(-overlap, os.SEEK_END)
+                    expected = file.read()
+                received = response.read(overlap)
+                if len(received) == overlap and received != expected:
+                    raise TransferError("The file on the server changed. Choose Redownload or replace its link.")
+                if len(received) < overlap:
+                    raise ConnectionError(errno.ECONNRESET, "The connection ended early")
+            plan.answered = True
+            with saving():
+                output = segment.path.open("ab")
+            try:
+                while True:
+                    if stop.is_set():
+                        raise Interrupted()
+                    with plan.lock:
+                        left = segment.left
+                    if not left:
+                        break
+                    block = response.read(min(CHUNK, left))
+                    if not block:
+                        if segment.start + segment.done > interval[1]:
+                            break  # The server sends less per request than asked for. Ask again.
+                        raise ConnectionError(errno.ECONNRESET, "The connection ended early")
+                    self.limiter.wait(len(block), stop)
+                    with plan.lock:
+                        block = block[:segment.left]
+                        segment.done += len(block)
+                    with saving():
+                        output.write(block)
+                    progress(len(block))
+                with saving():
+                    output.flush()
+                    os.fsync(output.fileno())
+            finally:
+                with saving():
+                    output.close()
+
+    def work(self, connect, plan, metadata, stop, progress):
+        """One connection: take pieces until none is left, and get through short network trouble."""
+        segment = None
+        while segment := plan.take(segment):
+            misses = 0
+            while segment.left:
+                before = segment.done
+                try:
+                    self.receive(connect, segment, plan, metadata, stop, progress)
+                    continue
+                except (RangeRefused, OSError, http.client.HTTPException) as error:
+                    code = error.code if isinstance(error, urllib.error.HTTPError) else 0
+                    if code:
+                        error.close()
+                        if code not in BUSY_CODES:
+                            raise
+                    misses = 0 if segment.done > before else misses + 1
+                    refused = code or isinstance(error, RangeRefused)
+                    # Too many connections for this server: go on with fewer.
+                    if (refused or misses >= 3) and plan.give_up(segment):
+                        return
+                    if code == 403 or misses >= RETRIES or (isinstance(error, RangeRefused) and not plan.answered):
+                        raise
+                if stop.wait(min(2 ** misses / 2, 15)):
+                    raise Interrupted()
+
+    def download_segments(self, url, address, plan, metadata, connections, stop, progress, extra):
+        """Fill every piece, using several connections at the same time."""
+        def connect(low, high):
+            nonlocal address
+            headers = {"Range": f"bytes={low}-{high}"}
+            if metadata["etag"]:
+                headers["If-Range"] = metadata["etag"]
+            target = address
+            if target != url:
+                # Go straight to where the link leads, so every piece comes from the same server.
+                own = urllib.parse.urlsplit(target).hostname == urllib.parse.urlsplit(url).hostname
+                direct = {key: value for key, value in extra.items() if own or key != "Cookie"}
+                try:
+                    return open_url(target, direct, **headers)
+                except urllib.error.HTTPError as error:
+                    if error.code not in {401, 403, 404, 410}:
+                        raise
+                    error.close()  # Such addresses expire. The original link gives a new one.
+            response = open_url(url, extra, **headers)
+            address = response.geturl()
+            return response
+
+        plan.live = connections
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=connections) as pool:
+                tasks = [pool.submit(self.work, connect, plan, metadata, stop, progress) for _ in range(connections)]
+                for task in concurrent.futures.as_completed(tasks):
+                    try:
+                        task.result()
+                    except Exception as error:
+                        if not isinstance(error, RangeRefused) or plan.answered:
+                            stop.set()
+                        raise
+        finally:
+            plan.rest()
+        if any(item.left for item in plan.items):
+            raise TransferError("The download is incomplete. Try again.")
+
+    def join_segments(self, job, plan, stop):
+        """Merge the pieces, in order, onto the first one. Needs room for one extra piece only."""
+        first, *others = plan.items
+        if others:
+            with self.lock:
+                job.update(note="Merging", speed=0)
+            with saving(), first.path.open("r+b", buffering=0) as output:
+                output.seek(0, os.SEEK_END)
+                for item in others:
+                    append_file(item.path, output, stop)
+                    os.fsync(output.fileno())
+                    item.path.unlink()
+        return first.path
 
     def finalize(self, job, folder, source, stop):
         if job["checksum"]:
@@ -801,6 +1091,7 @@ class Manager:
             job.pop("publish", None)
             job.update(status="complete", error="", path=str(target), name=target.name,
                        done=size, total=size, speed=0, finished=time.time())
+            self.plans.pop(job["id"], None)
             self.save()
         self.clean_parts(folder)
 
@@ -817,15 +1108,16 @@ class Manager:
                 self.save()
         metadata_path = folder / "metadata.json"
         old = json.loads(metadata_path.read_text()) if metadata_path.is_file() else {}
+        old = upgrade_parts(folder, old)
         url = job["url"]
-        if old.get("requested_source") == source_id(url) and old.get("ranges"):
-            connections = len(old["ranges"])
         extra = job.get("headers") or {}
-        metadata = inspect_file(url, connections, extra)
-        if (not metadata["ranges"] or not old or any(
-            old.get(field) != metadata[field] for field in ("size", "etag", "source", "requested_source", "ranges")
-        )):
-            self.clean_parts(folder)
+        metadata = inspect_file(url, extra)
+        address = metadata.pop("address")
+        if not metadata["ranged"] or any(
+            old.get(field) != metadata[field]
+            for field in ("ranged", "size", "etag", "modified", "source", "requested_source")
+        ):
+            self.drop_parts(job)
         private_dir(folder.parent)
         private_dir(folder)
         write_json(metadata_path, metadata)
@@ -835,48 +1127,40 @@ class Manager:
                 name = job["hint"]
             job.update(name=name, category=self.category(name), total=metadata["size"], done=0)
             self.save()
-        ranges = metadata["ranges"]
-        files = [folder / f"part-{index}" for index in range(len(ranges))] if ranges else [folder / "single"]
-        baseline = sum(file.stat().st_size for file in files if file.exists())
-        done = baseline
-        started = time.monotonic()
-        progress_lock = threading.Lock()
 
-        def progress(length):
-            nonlocal done
-            with progress_lock:
-                done += length
-                self.update_progress(job, done, started, baseline)
+        def meter(baseline):
+            done = baseline
+            recent = collections.deque([(time.monotonic(), baseline)])
+            progress_lock = threading.Lock()
 
-        progress(0)
-        if ranges:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=len(ranges)) as pool:
-                tasks = [
-                    pool.submit(self.download_part, url, path, metadata, bounds, stop, progress, extra)
-                    for path, bounds in zip(files, ranges)
-                ]
-                for task in concurrent.futures.as_completed(tasks):
-                    try:
-                        task.result()
-                    except Exception:
-                        stop.set()
-                        raise
-            if len(files) == 1:
-                ready = files[0]
-            else:
-                ready = folder / "assembled"
-                with ready.open("wb") as file:
-                    for part in files:
-                        with part.open("rb") as piece:
-                            for block in iter(lambda: piece.read(CHUNK), b""):
-                                if stop.is_set():
-                                    raise Interrupted()
-                                file.write(block)
-                    file.flush()
-                    os.fsync(file.fileno())
-        else:
-            ready = files[0]
-            self.download_part(url, ready, metadata, None, stop, progress, extra)
+            def progress(length):
+                nonlocal done
+                with progress_lock:
+                    done += length
+                    self.update_progress(job, done, recent)
+
+            progress(0)
+            return progress
+
+        ready = None
+        if metadata["ranged"]:
+            plan = Segments(folder, metadata["size"])
+            plan.divide(connections)
+            with self.lock:
+                self.plans[job["id"]] = plan
+            try:
+                self.download_segments(url, address, plan, metadata, connections, stop, meter(plan.saved()), extra)
+                ready = self.join_segments(job, plan, stop)
+            except RangeRefused:
+                if plan.answered or plan.saved():
+                    raise
+                # It promised pieces but never sent one. Fall back to a normal download.
+                self.drop_parts(job)
+                private_dir(folder)
+                write_json(metadata_path, {**metadata, "ranged": False})
+        if ready is None:
+            ready = folder / "single"
+            self.download_whole(url, ready, metadata, stop, meter(0), extra)
         self.finalize(job, folder, ready, stop)
 
     def run(self, job, stop, connections):
@@ -1155,6 +1439,10 @@ class Manager:
                 arguments += ["--merge-output-format", "mp4/mkv"]
         if rate := self.settings["rate"]:
             arguments += ["--limit-rate", f"{rate}K"]
+        else:
+            # Streams come in many small files: fetch several at once. Not with a speed limit, which
+            # yt-dlp counts for each of them.
+            arguments += ["--concurrent-fragments", str(min(self.settings["connections"], 8))]
         headers = job.get("headers") or {}
         if "Referer" in headers:
             arguments += ["--referer", headers["Referer"]]
@@ -1223,6 +1511,7 @@ class Manager:
             stop.set()
         for _, task in workers:
             task.join()
+        fcntl.flock(self.lockfile, fcntl.LOCK_UN)  # A helper that is just starting may still share the file.
         self.lockfile.close()
 
 

@@ -67,7 +67,8 @@
       </label>
       <p class="support">Downloads that already started finish in their own folder.</p>
       <label>Concurrent downloads <input id="parallel" type="number" min="1" max="8" required></label>
-      <label>Connections per file <input id="connections" type="number" min="1" max="8" required></label>
+      <label>Connections per file <input id="connections" type="number" min="1" max="32" required></label>
+      <p class="support">Rah splits each file into pieces, downloads them at the same time and joins them. 8 suits most servers; try 16 or 32 if one connection is slow.</p>
       <label>Combined speed limit (KiB/s) <input id="rate" type="number" min="0" max="1048576" required></label>
       <p class="support">Use 0 for unlimited, or 16 and above for a speed limit.</p>
       <label class="check"><input type="checkbox" id="clipboard"> Offer download links I copy to the clipboard</label>
@@ -108,6 +109,13 @@
   <dialog id="properties-dialog" aria-labelledby="properties-heading">
     <h2 id="properties-heading">Download properties</h2>
     <dl id="properties"></dl>
+    <section id="pieces" aria-labelledby="pieces-title" hidden>
+      <h3 id="pieces-title">Pieces</h3>
+      <div id="pieces-map" class="segment-map" aria-hidden="true"></div>
+      <div class="pieces-list" tabindex="0" role="region" aria-labelledby="pieces-title">
+        <table><thead><tr><th scope="col">#</th><th scope="col">Downloaded</th><th scope="col">Done</th><th scope="col">Status</th></tr></thead><tbody id="pieces-rows"></tbody></table>
+      </div>
+    </section>
     <div class="dialog-actions"><button type="button" class="primary" data-close>Close</button></div>
   </dialog>
   <dialog id="refresh-dialog">

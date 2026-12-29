@@ -144,7 +144,11 @@ function newRow(job) {
   const progressCell = row.insertCell();
   const bar = document.createElement("progress");
   const amount = document.createElement("small");
-  progressCell.append(bar, amount);
+  const map = document.createElement("div");
+  map.className = "segment-map";
+  map.setAttribute("aria-hidden", "true");
+  map.hidden = true;
+  progressCell.append(bar, map, amount);
   const speed = row.insertCell();
   speed.className = "speed";
   const dates = ["created", "tried", "finished"].map(() => {
@@ -152,7 +156,7 @@ function newRow(job) {
     cell.className = "when";
     return cell;
   });
-  return {row, checkbox, name, detail, status, bar, amount, speed, dates};
+  return {row, checkbox, name, detail, status, bar, map, amount, speed, dates};
 }
 
 const dayFormat = new Intl.DateTimeFormat(undefined, {day: "numeric", month: "short"});
@@ -195,6 +199,43 @@ function renderSortHeaders() {
   }
 }
 
+/* Paint the pieces of a download on one bar, each filling from its own starting point. */
+function paintSegments(map, job) {
+  const pieces = job.segments || [];
+  map.hidden = pieces.length < 2;
+  if (map.hidden) return;
+  const percent = value => `${(value / job.total * 100).toFixed(3)}%`;
+  const stops = pieces.flatMap(([start, end, done, busy]) => {
+    const color = busy ? "var(--accent)" : "var(--saved)";
+    return [`${color} ${percent(start)} ${percent(start + done)}`, `var(--track) ${percent(start + done)} ${percent(end)}`];
+  });
+  map.style.background = `linear-gradient(to right, ${stops.join(", ")})`;
+}
+
+function connectionText(job) {
+  if (job.status !== "downloading" || !job.connections) return "";
+  return job.connections === 1 ? "1 connection" : `${job.connections} connections`;
+}
+
+/* The list of pieces in Properties, kept up to date while the window is open. */
+function renderPieces() {
+  const job = byId("properties-dialog").open && state.jobs.find(item => item.id === propertiesId);
+  const pieces = job && job.segments || [];
+  byId("pieces").hidden = !pieces.length;
+  if (!pieces.length) return;
+  paintSegments(byId("pieces-map"), job);
+  byId("pieces-title").textContent = ["Pieces", connectionText(job)].filter(Boolean).join(" · ");
+  const body = byId("pieces-rows");
+  while (body.rows.length > pieces.length) body.deleteRow(-1);
+  pieces.forEach(([start, end, done, busy], index) => {
+    const row = body.rows[index] || body.insertRow();
+    while (row.cells.length < 4) row.insertCell();
+    const size = end - start;
+    [index + 1, `${humanSize(done)} / ${humanSize(size)}`, `${Math.floor(done / size * 100)}%`,
+      done >= size ? "Finished" : busy ? "Receiving" : "Waiting"].forEach((text, cell) => { row.cells[cell].textContent = text; });
+  });
+}
+
 function renderRow(node, job) {
   node.row.tabIndex = job.id === currentId ? 0 : -1;
   node.checkbox.checked = selected.has(job.id);
@@ -205,7 +246,7 @@ function renderRow(node, job) {
   const kind = job.kind === "media" && job.quality ? `${job.category} ${job.quality}` : job.category;
   node.detail.textContent = job.error || (future
     ? `Starts ${new Date(job.scheduled * 1000).toLocaleString()}`
-    : `${kind} · ${job.host}`);
+    : [kind, job.host, connectionText(job)].filter(Boolean).join(" · "));
   node.detail.title = node.detail.textContent;
   node.status.textContent = future ? "Scheduled" : (job.note && job.status === "downloading" ? `${job.note}…` : states[job.status]);
   node.status.dataset.state = job.status;
@@ -213,6 +254,8 @@ function renderRow(node, job) {
   node.bar.setAttribute("aria-label", `Progress for ${job.name}`);
   if (job.status === "downloading" && !job.total) node.bar.removeAttribute("value");
   else node.bar.value = job.status === "complete" ? node.bar.max : job.done;
+  paintSegments(node.map, job);
+  node.bar.classList.toggle("covered", !node.map.hidden);
   node.amount.textContent = job.total ? `${humanSize(job.done)} / ${humanSize(job.total)}` : humanSize(job.done);
   node.speed.textContent = job.speed ? `${humanSize(job.speed)}/s` : "—";
   ["created", "tried", "finished"].forEach((key, index) => {
@@ -275,6 +318,7 @@ function render() {
   byId("summary").textContent = `${counts.downloading || 0} active · ${counts.queued || 0} queued · ${humanSize(speed)}/s`;
   byId("destination").textContent = `Saving to ${state.destination}`;
   renderTools();
+  renderPieces();
   updateControls();
   updateMenu();
 }
@@ -583,6 +627,8 @@ function copyLinks() {
   });
 }
 
+let propertiesId = "";
+
 function showProperties() {
   const [job] = selectedJobs();
   if (!job) return;
@@ -612,7 +658,9 @@ function showProperties() {
       detail.dir = "auto";
       list.append(term, detail);
     }
+    propertiesId = job.id;
     openDialog("properties-dialog");
+    renderPieces();
   });
 }
 

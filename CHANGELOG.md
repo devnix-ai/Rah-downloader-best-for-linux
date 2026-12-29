@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.0
+
+- Faster downloads in pieces, like IDM: up to 32 connections per file (it was 8), 8 by default. If you still had the old default of 4, Rah changes it to 8 once.
+- A connection that finishes early takes over half of the largest remaining piece, so all connections stay busy until the end.
+- Works with many more servers: a strong ETag is no longer needed. Without one, Rah compares the end of each saved piece with the server's copy before it continues.
+- A dropped connection no longer stops the download. Rah retries that piece alone, and uses fewer connections when a server refuses so many.
+- Links that redirect are followed once, so all pieces come from the same server.
+- Joining the pieces needs free space for one extra piece instead of a second copy of the file, and continues after an interruption.
+- The progress bar shows each piece filling up. **Properties** lists the pieces and what each one is doing.
+- The speed column shows the last few seconds instead of the average since the start.
+- HLS and DASH videos download several fragments at once when no speed limit is set.
+- Unfinished downloads from 0.4 continue where they stopped.
+- Fixed: reopening Rah right after quitting could say that it was already running.
+
 ## 0.4.5
 
 - Click anywhere on a download to select it. Ctrl+click adds or removes one, Shift+click selects a range, and the arrow keys, Ctrl+A and Esc work too. Double-click opens a finished file.

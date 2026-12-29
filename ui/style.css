@@ -1,7 +1,7 @@
 :root {
   color-scheme: dark;
   --canvas: #11151e; --surface: #181e2a; --edge: #343e51; --text: #f0f3f9;
-  --muted: #a7b3c7; --accent: #adffd6; --ink: #12282a;
+  --muted: #a7b3c7; --accent: #adffd6; --ink: #12282a; --saved: #5fae8d; --track: #343e51;
   font: 15px/1.5 system-ui, sans-serif;
 }
 * { box-sizing: border-box; }
@@ -68,6 +68,15 @@ tbody tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px;
 td .filename, td small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 td small { color: var(--muted); }
 td progress { width: 100%; height: .55rem; display: block; accent-color: var(--accent); }
+td progress.covered { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.segment-map { height: .55rem; border-radius: .3rem; background: var(--track); }
+#pieces { margin-top: 1rem; font-size: .88rem; }
+#pieces h3 { margin: 0 0 .5rem; font-size: .95rem; }
+.pieces-list { margin-top: .6rem; max-height: 12rem; overflow: auto; border: 1px solid var(--edge); border-radius: .55rem; }
+.pieces-list table { min-width: 0; font-variant-numeric: tabular-nums; }
+.pieces-list th, .pieces-list td { padding: .3rem .6rem; }
+.pieces-list th:first-child { width: 3rem; }
+.pieces-list th { position: sticky; top: 0; background: var(--surface); }
 .speed, .status { font-size: .84rem; }
 td.speed { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .status[data-state=complete], .status[data-state=downloading] { color: var(--accent); }
